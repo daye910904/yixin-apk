@@ -34,12 +34,26 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Add foreground media service, key forwarding & permissions
+      - name: Configure MediaSession foreground service, permissions & build.gradle
         run: |
           set -e
           PKG_DIR="android/app/src/main/java/com/local/yixin"
           mkdir -p "$PKG_DIR"
 
+          # 1. 补充 androidx.media 依赖
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          gradle_path = Path("android/app/build.gradle")
+          if gradle_path.exists():
+              text = gradle_path.read_text(encoding="utf-8")
+              dep = 'implementation "androidx.media:media:1.7.0"'
+              if dep not in text:
+                  if "dependencies {" in text:
+                      text = text.replace("dependencies {", "dependencies {\n    " + dep, 1)
+                      gradle_path.write_text(text, encoding="utf-8")
+          PYEOF
+
+          # 2. 前台媒体服务（MediaSessionCompat + MediaStyle 通知栏卡片）
           cat << 'JAVA_EOF' > "$PKG_DIR/PlaybackForegroundService.java"
           package com.local.yixin;
 
@@ -52,10 +66,13 @@ jobs:
           import android.content.pm.ServiceInfo;
           import android.os.Build;
           import android.os.IBinder;
+          import android.support.v4.media.MediaMetadataCompat;
+          import android.support.v4.media.session.MediaSessionCompat;
+          import android.support.v4.media.session.PlaybackStateCompat;
           import androidx.core.app.NotificationCompat;
 
           public class PlaybackForegroundService extends Service {
-              public static final String CHANNEL_ID = "yixin_playback_channel";
+              public static final String CHANNEL_ID = "yixin_media_channel";
               public static final int NOTIF_ID = 1001;
 
               public static final String ACTION_START = "com.local.yixin.action.START";
@@ -63,36 +80,128 @@ jobs:
               public static final String ACTION_TOGGLE = "com.local.yixin.action.TOGGLE";
               public static final String ACTION_PREV = "com.local.yixin.action.PREV";
               public static final String ACTION_NEXT = "com.local.yixin.action.NEXT";
+              public static final String ACTION_MEDIA_EVENT = "com.local.yixin.MEDIA_KEY";
+
+              private MediaSessionCompat mediaSession;
+              private String currentTitle = "一心复读机";
+              private String currentText = "就绪 · 1.0x";
+              private boolean isPlaying = true;
 
               @Override
               public void onCreate() {
                   super.onCreate();
                   createChannel();
+                  initMediaSession();
+              }
+
+              private void initMediaSession() {
+                  mediaSession = new MediaSessionCompat(this, "YixinMediaSession");
+                  mediaSession.setFlags(
+                          MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
+                          MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+                  );
+                  mediaSession.setCallback(new MediaSessionCompat.Callback() {
+                      @Override
+                      public void onPlay() {
+                          isPlaying = true;
+                          emitKey("MediaPlayPause");
+                          pushStateAndNotification();
+                      }
+
+                      @Override
+                      public void onPause() {
+                          isPlaying = false;
+                          emitKey("MediaPlayPause");
+                          pushStateAndNotification();
+                      }
+
+                      @Override
+                      public void onSkipToPrevious() {
+                          emitKey("MediaTrackPrevious");
+                      }
+
+                      @Override
+                      public void onSkipToNext() {
+                          emitKey("MediaTrackNext");
+                      }
+
+                      @Override
+                      public void onStop() {
+                          isPlaying = false;
+                          pushStateAndNotification();
+                      }
+                  });
+                  mediaSession.setActive(true);
+              }
+
+              private void emitKey(String code) {
+                  Intent ev = new Intent(ACTION_MEDIA_EVENT);
+                  ev.setPackage(getPackageName());
+                  ev.putExtra("code", code);
+                  sendBroadcast(ev);
               }
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
                   String action = intent != null ? intent.getAction() : ACTION_START;
                   if (ACTION_STOP.equals(action)) {
+                      if (mediaSession != null) {
+                          mediaSession.setActive(false);
+                          mediaSession.release();
+                      }
                       stopForeground(STOP_FOREGROUND_REMOVE);
                       stopSelf();
                       return START_NOT_STICKY;
                   }
 
-                  String title = (intent != null && intent.getStringExtra("title") != null)
-                          ? intent.getStringExtra("title") : "一心复读机";
-                  String text = (intent != null && intent.getStringExtra("text") != null)
-                          ? intent.getStringExtra("text") : "后台播放中";
-
-                  if (ACTION_TOGGLE.equals(action) || ACTION_PREV.equals(action) || ACTION_NEXT.equals(action)) {
-                      Intent ev = new Intent("com.local.yixin.MEDIA_KEY");
-                      ev.setPackage(getPackageName());
-                      ev.putExtra("code", ACTION_TOGGLE.equals(action) ? "MediaPlayPause"
-                              : ACTION_PREV.equals(action) ? "MediaTrackPrevious" : "MediaTrackNext");
-                      sendBroadcast(ev);
+                  if (intent != null) {
+                      if (intent.hasExtra("title")) currentTitle = intent.getStringExtra("title");
+                      if (intent.hasExtra("text")) currentText = intent.getStringExtra("text");
+                      if (intent.hasExtra("playing")) isPlaying = intent.getBooleanExtra("playing", true);
                   }
 
-                  Notification n = buildNotification(title, text);
+                  if (ACTION_TOGGLE.equals(action)) {
+                      isPlaying = !isPlaying;
+                      emitKey("MediaPlayPause");
+                  } else if (ACTION_PREV.equals(action)) {
+                      emitKey("MediaTrackPrevious");
+                  } else if (ACTION_NEXT.equals(action)) {
+                      emitKey("MediaTrackNext");
+                  }
+
+                  startAsForeground(buildNotification());
+                  pushPlaybackState();
+                  return START_STICKY;
+              }
+
+              private void pushStateAndNotification() {
+                  pushPlaybackState();
+                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                  if (nm != null) nm.notify(NOTIF_ID, buildNotification());
+              }
+
+              private void pushPlaybackState() {
+                  if (mediaSession == null) return;
+                  long actions = PlaybackStateCompat.ACTION_PLAY |
+                          PlaybackStateCompat.ACTION_PAUSE |
+                          PlaybackStateCompat.ACTION_PLAY_PAUSE |
+                          PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
+                          PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
+                          PlaybackStateCompat.ACTION_STOP;
+                  int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+                  PlaybackStateCompat pb = new PlaybackStateCompat.Builder()
+                          .setActions(actions)
+                          .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, isPlaying ? 1.0f : 0.0f)
+                          .build();
+                  mediaSession.setPlaybackState(pb);
+                  mediaSession.setMetadata(new MediaMetadataCompat.Builder()
+                          .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+                          .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentText)
+                          .build());
+                  mediaSession.setActive(true);
+              }
+
+              private void startAsForeground(Notification n) {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                       int type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
                               ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0;
@@ -100,10 +209,9 @@ jobs:
                   } else {
                       startForeground(NOTIF_ID, n);
                   }
-                  return START_STICKY;
               }
 
-              private Notification buildNotification(String title, String text) {
+              private Notification buildNotification() {
                   Intent openIntent = new Intent(this, MainActivity.class);
                   openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                   PendingIntent contentPi = PendingIntent.getActivity(
@@ -115,16 +223,19 @@ jobs:
 
                   return new NotificationCompat.Builder(this, CHANNEL_ID)
                           .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle(title)
-                          .setContentText(text)
+                          .setContentTitle(currentTitle)
+                          .setContentText(currentText)
                           .setContentIntent(contentPi)
                           .setOngoing(true)
                           .setOnlyAlertOnce(true)
-                          .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                           .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                          .addAction(android.R.drawable.ic_media_previous, "上一句", prevPi)
-                          .addAction(android.R.drawable.ic_media_play, "播放/暂停", togglePi)
-                          .addAction(android.R.drawable.ic_media_next, "下一句", nextPi)
+                          .addAction(android.R.drawable.ic_media_previous, "上句", prevPi)
+                          .addAction(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                                  isPlaying ? "暂停" : "播放", togglePi)
+                          .addAction(android.R.drawable.ic_media_next, "下句", nextPi)
+                          .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
+                                  .setMediaSession(mediaSession.getSessionToken())
+                                  .setShowActionsInCompactView(0, 1, 2))
                           .build();
               }
 
@@ -137,11 +248,20 @@ jobs:
               private void createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
-                              CHANNEL_ID, "一心复读机后台播放", NotificationManager.IMPORTANCE_LOW);
+                              CHANNEL_ID, "一心复读机媒体控制", NotificationManager.IMPORTANCE_LOW);
                       ch.setShowBadge(false);
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) nm.createNotificationChannel(ch);
                   }
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (mediaSession != null) {
+                      mediaSession.setActive(false);
+                      mediaSession.release();
+                  }
+                  super.onDestroy();
               }
 
               @Override
@@ -151,15 +271,21 @@ jobs:
           }
           JAVA_EOF
 
+          # 3. MainActivity：申请通知权限 + 启停服务 + 转发蓝牙按键
           cat << 'JAVA_EOF' > "$PKG_DIR/MainActivity.java"
           package com.local.yixin;
 
+          import android.Manifest;
           import android.content.BroadcastReceiver;
           import android.content.Context;
           import android.content.Intent;
           import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
           import android.os.Build;
+          import android.os.Bundle;
           import android.view.KeyEvent;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
@@ -173,11 +299,24 @@ jobs:
                   }
               };
 
-              public void startPlaybackService(String title, String text) {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this,
+                                  new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2001);
+                      }
+                  }
+              }
+
+              public void startPlaybackService(String title, String text, boolean playing) {
                   Intent i = new Intent(this, PlaybackForegroundService.class);
                   i.setAction(PlaybackForegroundService.ACTION_START);
                   i.putExtra("title", title);
                   i.putExtra("text", text);
+                  i.putExtra("playing", playing);
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       startForegroundService(i);
                   } else {
@@ -188,13 +327,13 @@ jobs:
               @Override
               public void onStart() {
                   super.onStart();
-                  IntentFilter f = new IntentFilter("com.local.yixin.MEDIA_KEY");
+                  IntentFilter f = new IntentFilter(PlaybackForegroundService.ACTION_MEDIA_EVENT);
                   if (Build.VERSION.SDK_INT >= 33) {
                       registerReceiver(mediaKeyReceiver, f, Context.RECEIVER_NOT_EXPORTED);
                   } else {
                       registerReceiver(mediaKeyReceiver, f);
                   }
-                  startPlaybackService("一心复读机", "后台保活已就绪");
+                  startPlaybackService("一心复读机", "媒体控制已就绪", true);
               }
 
               @Override
@@ -207,9 +346,13 @@ jobs:
               public boolean dispatchKeyEvent(KeyEvent event) {
                   int kc = event.getKeyCode();
                   String mapped = null;
-                  if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) mapped = "MediaPlayPause";
-                  else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) mapped = "MediaTrackPrevious";
-                  else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) mapped = "MediaTrackNext";
+                  if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc == KeyEvent.KEYCODE_HEADSETHOOK) {
+                      mapped = "MediaPlayPause";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                      mapped = "MediaTrackPrevious";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                      mapped = "MediaTrackNext";
+                  }
                   if (mapped != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                       if (getBridge() != null) {
                           getBridge().triggerWindowJSEvent("yixin-media-key", "{\"code\":\"" + mapped + "\"}");
@@ -221,6 +364,7 @@ jobs:
           }
           JAVA_EOF
 
+          # 4. 注入权限与 Service
           python3 - << 'PYEOF'
           import xml.etree.ElementTree as ET
           from pathlib import Path
