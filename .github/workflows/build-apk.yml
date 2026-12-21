@@ -34,26 +34,23 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure MediaSession foreground service, permissions & build.gradle
+      - name: Configure MediaSession foreground service, JS bridge & permissions
         run: |
           set -e
           PKG_DIR="android/app/src/main/java/com/local/yixin"
           mkdir -p "$PKG_DIR"
 
-          # 1. 补充 androidx.media 依赖
           python3 - << 'PYEOF'
           from pathlib import Path
           gradle_path = Path("android/app/build.gradle")
           if gradle_path.exists():
               text = gradle_path.read_text(encoding="utf-8")
               dep = 'implementation "androidx.media:media:1.7.0"'
-              if dep not in text:
-                  if "dependencies {" in text:
-                      text = text.replace("dependencies {", "dependencies {\n    " + dep, 1)
-                      gradle_path.write_text(text, encoding="utf-8")
+              if dep not in text and "dependencies {" in text:
+                  text = text.replace("dependencies {", "dependencies {\n    " + dep, 1)
+                  gradle_path.write_text(text, encoding="utf-8")
           PYEOF
 
-          # 2. 前台媒体服务（MediaSessionCompat + MediaStyle 通知栏卡片）
           cat << 'JAVA_EOF' > "$PKG_DIR/PlaybackForegroundService.java"
           package com.local.yixin;
 
@@ -76,6 +73,7 @@ jobs:
               public static final int NOTIF_ID = 1001;
 
               public static final String ACTION_START = "com.local.yixin.action.START";
+              public static final String ACTION_SYNC = "com.local.yixin.action.SYNC";
               public static final String ACTION_STOP = "com.local.yixin.action.STOP";
               public static final String ACTION_TOGGLE = "com.local.yixin.action.TOGGLE";
               public static final String ACTION_PREV = "com.local.yixin.action.PREV";
@@ -85,7 +83,7 @@ jobs:
               private MediaSessionCompat mediaSession;
               private String currentTitle = "一心复读机";
               private String currentText = "就绪 · 1.0x";
-              private boolean isPlaying = true;
+              private boolean isPlaying = false;
 
               @Override
               public void onCreate() {
@@ -103,16 +101,12 @@ jobs:
                   mediaSession.setCallback(new MediaSessionCompat.Callback() {
                       @Override
                       public void onPlay() {
-                          isPlaying = true;
-                          emitKey("MediaPlayPause");
-                          pushStateAndNotification();
+                          emitKey("MediaPlay");
                       }
 
                       @Override
                       public void onPause() {
-                          isPlaying = false;
-                          emitKey("MediaPlayPause");
-                          pushStateAndNotification();
+                          emitKey("MediaPause");
                       }
 
                       @Override
@@ -127,11 +121,11 @@ jobs:
 
                       @Override
                       public void onStop() {
-                          isPlaying = false;
-                          pushStateAndNotification();
+                          emitKey("MediaPause");
                       }
                   });
                   mediaSession.setActive(true);
+                  pushPlaybackState();
               }
 
               private void emitKey(String code) {
@@ -157,11 +151,10 @@ jobs:
                   if (intent != null) {
                       if (intent.hasExtra("title")) currentTitle = intent.getStringExtra("title");
                       if (intent.hasExtra("text")) currentText = intent.getStringExtra("text");
-                      if (intent.hasExtra("playing")) isPlaying = intent.getBooleanExtra("playing", true);
+                      if (intent.hasExtra("playing")) isPlaying = intent.getBooleanExtra("playing", isPlaying);
                   }
 
                   if (ACTION_TOGGLE.equals(action)) {
-                      isPlaying = !isPlaying;
                       emitKey("MediaPlayPause");
                   } else if (ACTION_PREV.equals(action)) {
                       emitKey("MediaTrackPrevious");
@@ -172,12 +165,6 @@ jobs:
                   startAsForeground(buildNotification());
                   pushPlaybackState();
                   return START_STICKY;
-              }
-
-              private void pushStateAndNotification() {
-                  pushPlaybackState();
-                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                  if (nm != null) nm.notify(NOTIF_ID, buildNotification());
               }
 
               private void pushPlaybackState() {
@@ -271,7 +258,6 @@ jobs:
           }
           JAVA_EOF
 
-          # 3. MainActivity：申请通知权限 + 启停服务 + 转发蓝牙按键
           cat << 'JAVA_EOF' > "$PKG_DIR/MainActivity.java"
           package com.local.yixin;
 
@@ -284,6 +270,8 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.view.KeyEvent;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
@@ -293,11 +281,28 @@ jobs:
                   @Override
                   public void onReceive(Context context, Intent intent) {
                       String code = intent != null ? intent.getStringExtra("code") : null;
-                      if (code != null && getBridge() != null) {
-                          getBridge().triggerWindowJSEvent("yixin-media-key", "{\"code\":\"" + code + "\"}");
+                      if (code != null) {
+                          sendKeyToWeb(code);
                       }
                   }
               };
+
+              public class AndroidBridge {
+                  @JavascriptInterface
+                  public void setPlaybackState(boolean playing, String title, String text) {
+                      runOnUiThread(() -> startPlaybackService(title, text, playing));
+                  }
+              }
+
+              private void sendKeyToWeb(String code) {
+                  runOnUiThread(() -> {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          WebView wv = getBridge().getWebView();
+                          String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:{code:'" + code + "'}}));";
+                          wv.evaluateJavascript(js, null);
+                      }
+                  });
+              }
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
@@ -309,11 +314,14 @@ jobs:
                                   new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2001);
                       }
                   }
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  }
               }
 
               public void startPlaybackService(String title, String text, boolean playing) {
                   Intent i = new Intent(this, PlaybackForegroundService.class);
-                  i.setAction(PlaybackForegroundService.ACTION_START);
+                  i.setAction(PlaybackForegroundService.ACTION_SYNC);
                   i.putExtra("title", title);
                   i.putExtra("text", text);
                   i.putExtra("playing", playing);
@@ -327,13 +335,16 @@ jobs:
               @Override
               public void onStart() {
                   super.onStart();
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  }
                   IntentFilter f = new IntentFilter(PlaybackForegroundService.ACTION_MEDIA_EVENT);
                   if (Build.VERSION.SDK_INT >= 33) {
                       registerReceiver(mediaKeyReceiver, f, Context.RECEIVER_NOT_EXPORTED);
                   } else {
                       registerReceiver(mediaKeyReceiver, f);
                   }
-                  startPlaybackService("一心复读机", "媒体控制已就绪", true);
+                  startPlaybackService("一心复读机", "就绪 · 1.0x", false);
               }
 
               @Override
@@ -348,15 +359,17 @@ jobs:
                   String mapped = null;
                   if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc == KeyEvent.KEYCODE_HEADSETHOOK) {
                       mapped = "MediaPlayPause";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_PLAY) {
+                      mapped = "MediaPlay";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                      mapped = "MediaPause";
                   } else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
                       mapped = "MediaTrackPrevious";
                   } else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
                       mapped = "MediaTrackNext";
                   }
                   if (mapped != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-                      if (getBridge() != null) {
-                          getBridge().triggerWindowJSEvent("yixin-media-key", "{\"code\":\"" + mapped + "\"}");
-                      }
+                      sendKeyToWeb(mapped);
                       return true;
                   }
                   return super.dispatchKeyEvent(event);
@@ -364,7 +377,6 @@ jobs:
           }
           JAVA_EOF
 
-          # 4. 注入权限与 Service
           python3 - << 'PYEOF'
           import xml.etree.ElementTree as ET
           from pathlib import Path
