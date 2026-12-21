@@ -8,16 +8,18 @@
     :root {
       --bg: #f4f6f9; --surface: #ffffff; --text: #1e293b; --muted: #64748b;
       --primary: #2563eb; --primary-soft: #eff6ff; --border: #e2e8f0; --danger: #ef4444;
+      --ok: #16a34a;
     }
     [data-theme="dark"] {
       --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --muted: #94a3b8;
       --primary: #3b82f6; --primary-soft: #1e3a8a55; --border: #334155;
+      --ok: #22c55e;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
-    header { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 20; }
-    .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 6px; }
-    .btn { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
+    header { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; top: 0; z-index: 20; }
+    .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .btn { padding: 6px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; white-space: nowrap; }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
     .btn-active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
     .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
@@ -30,14 +32,22 @@
     .sub-overlay { position: absolute; bottom: 10px; left: 4%; right: 4%; text-align: center; background: rgba(0,0,0,0.68); color: #fff; padding: 6px 10px; border-radius: 8px; font-size: 15px; line-height: 1.4; pointer-events: none; }
     .sub-overlay.hidden { display: none; }
     .wave-box { padding: 10px 12px; }
-    .wave-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    .wave-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; gap: 8px; }
     canvas { width: 100%; height: 64px; background: var(--bg); border-radius: 8px; display: block; }
     .controls { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
     .play-btn { width: 46px; height: 46px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; }
     select, input[type="number"] { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; }
-    .list { max-height: 30vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
-    .item { padding: 10px; border-radius: 8px; border: 1px solid transparent; background: var(--bg); }
+    .panel-head { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+    .playlist { max-height: 24vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+    .pl-item { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+    .pl-item.active { background: var(--primary-soft); border-color: var(--primary); }
+    .pl-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .pl-path { font-size: 11px; color: var(--muted); }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); flex-shrink: 0; }
+    .badge.ok { color: var(--ok); border-color: var(--ok); }
+    .list { max-height: 28vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+    .item { padding: 10px; border-radius: 8px; border: 1px solid transparent; background: var(--bg); cursor: pointer; }
     .item.active { background: var(--primary-soft); border-color: var(--primary); }
     .item-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 3px; }
     .item-text { font-size: 14px; line-height: 1.45; }
@@ -50,10 +60,12 @@
 <body>
   <header>
     <div class="brand">🎧 一心复读机</div>
-    <div style="display:flex;gap:6px">
+    <div style="display:flex;gap:5px;overflow-x:auto">
+      <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
       <input type="file" id="mediaInput" accept="audio/*,video/*" hidden />
       <input type="file" id="srtInput" accept=".srt,.lrc,.vtt,.txt" hidden />
-      <button class="btn btn-primary" onclick="mediaInput.click()">导入音视频</button>
+      <button class="btn btn-primary" onclick="dirInput.click()">📁 文件夹</button>
+      <button class="btn" onclick="mediaInput.click()">媒体</button>
       <button class="btn" onclick="srtInput.click()">字幕</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
@@ -63,12 +75,13 @@
     <div class="card media-stage">
       <video id="player" playsinline></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
-      <div class="sub-overlay" id="subOverlay">点击右上角导入本地音视频与 .srt 字幕</div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 文件夹」自动生成播放列表并匹配字幕</div>
     </div>
 
     <div class="card wave-box">
       <div class="wave-meta">
         <span id="timeDisplay">00:00.00 / 00:00.00</span>
+        <span id="matchInfo">未加载文件夹</span>
         <span id="abStatus">AB: 未设置</span>
       </div>
       <canvas id="waveCanvas" width="800" height="64"></canvas>
@@ -89,7 +102,7 @@
           <button class="btn" onclick="clearAB()">清AB</button>
           <button class="btn" id="loopBtn" onclick="toggleLoop()">🔁 单句</button>
         </div>
-        <div style="display:flex;gap:4px">
+        <div style="display:flex;gap:4px;flex-wrap:wrap">
           <button class="btn" id="wakeBtn" onclick="toggleWakeLock()">☀️ 防休眠</button>
           <button class="btn" id="keepAliveBtn" onclick="toggleKeepAlive()">🛡 后台保活</button>
           <button class="btn" id="blindBtn" onclick="toggleBlind()">盲听</button>
@@ -112,16 +125,36 @@
       </div>
     </div>
 
-    <!-- 蓝牙控制器命令测试面板 -->
+    <!-- 播放列表 -->
+    <div class="card">
+      <div class="panel-head">
+        <div>
+          <strong>📂 播放列表</strong>
+          <span id="plSummary" style="color:var(--muted);font-size:12px;margin-left:6px">0 个媒体</span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="playTrack(trackIdx - 1)">上一集</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="playTrack(trackIdx + 1)">下一集</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" id="plToggleBtn" onclick="togglePlaylist()">收起</button>
+        </div>
+      </div>
+      <div class="playlist" id="playlistEl">
+        <div class="pl-path" style="padding:8px">支持 mp3 / m4a / wav / ogg / mp4 / mkv / webm 与同名 .srt / .lrc / .vtt</div>
+      </div>
+    </div>
+
     <div class="card ble-panel">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>🎮 蓝牙控制器命令测试</strong>
-        <button class="btn" style="padding:2px 8px;font-size:11px" onclick="document.getElementById('bleLog').textContent='等待按键输入...'">清空</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+        <strong>🎮 蓝牙控制器映射</strong>
+        <label style="color:var(--muted)">连按动作：
+          <select id="doubleTapMode">
+            <option value="seek_speed" selected>双按：快进3s / 慢放一档</option>
+            <option value="seek_only">双按：快进3s / 后退3s</option>
+            <option value="speed_only">双按：加速 / 慢放</option>
+          </select>
+        </label>
       </div>
-      <div class="ble-log" id="bleLog">按下蓝牙遥控器/耳机键，这里会实时显示指令...</div>
-      <div style="color:var(--muted);font-size:11px;line-height:1.4">
-        映射：Space/Enter=播放暂停｜←/PageUp=上句｜→/PageDown=下句｜↑=快进3s｜↓=后退3s｜[ 或 -=慢放｜] 或 ==加速
-      </div>
+      <div class="ble-log" id="bleLog">单按：播放暂停 / 上句 / 下句；450ms 内连按：快进 / 慢放</div>
     </div>
 
     <div class="card">
@@ -139,29 +172,214 @@
     const canvas = document.getElementById('waveCanvas');
     const ctx = canvas.getContext('2d');
     const listEl = document.getElementById('sentenceList');
+    const playlistEl = document.getElementById('playlistEl');
     const subOverlay = document.getElementById('subOverlay');
     const bleLog = document.getElementById('bleLog');
+    const matchInfo = document.getElementById('matchInfo');
+    const plSummary = document.getElementById('plSummary');
+    const doubleTapMode = document.getElementById('doubleTapMode');
     const speedSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+    const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
+    const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
+
+    let playlist = []; // { name, relPath, dir, stem, file, subtitleFile, subtitleName }
+    let trackIdx = -1;
     let sentences = [
       { start: 0, end: 3.5, text: "Welcome to Yixin Repeater." },
-      { start: 3.5, end: 7.5, text: "Use your Bluetooth controller to test play, pause, seek, and speed." }
+      { start: 3.5, end: 7.5, text: "Pick a folder to auto-build playlist and match subtitles." }
     ];
     let idx = 0, ptA = null, ptB = null, sLoop = false, lCount = 0, masked = false, timer = null;
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
 
-    const logCmd = (msg) => {
-      bleLog.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
-    };
-
+    const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+    const stripExt = (name) => name.replace(/\.[^.]+$/, '');
+    const normStem = (name) => stripExt(name).toLowerCase().replace(/[\s._-]+/g, '');
+    const logCmd = (msg) => { bleLog.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`; };
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
+
+    function togglePlaylist() {
+      const hidden = playlistEl.style.display === 'none';
+      playlistEl.style.display = hidden ? 'flex' : 'none';
+      plToggleBtn.textContent = hidden ? '收起' : '展开';
+    }
+
+    function matchSubtitle(track, subFiles) {
+      if (!subFiles.length) return null;
+      const sameDir = subFiles.filter(s => s.dir === track.dir);
+      const pool = sameDir.length ? sameDir : subFiles;
+
+      // 1. 精确同名匹配
+      let hit = pool.find(s => s.stemLower === track.stemLower);
+      if (hit) return hit;
+
+      // 2. 归一化匹配（忽略空格/下划线/短横线）
+      hit = pool.find(s => s.normStem === track.normStem);
+      if (hit) return hit;
+
+      // 3. 前缀/包含匹配（如 双语字幕 lesson01.en.srt）
+      hit = pool.find(s => s.stemLower.startsWith(track.stemLower + '.') || track.stemLower.startsWith(s.stemLower));
+      if (hit) return hit;
+
+      // 4. 文件夹内只有 1 个字幕文件时兜底
+      if (subFiles.length === 1) return subFiles[0];
+      return null;
+    }
+
+    dirInput.onchange = (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+
+      const mediaFiles = [];
+      const subFiles = [];
+
+      for (const f of files) {
+        const rel = f.webkitRelativePath || f.name;
+        const parts = rel.split('/');
+        const dir = parts.slice(0, -1).join('/');
+        const stem = stripExt(f.name);
+        const item = {
+          name: f.name,
+          relPath: rel,
+          dir,
+          stem,
+          stemLower: stem.toLowerCase(),
+          normStem: normStem(f.name),
+          file: f
+        };
+        if (MEDIA_EXT.test(f.name) || f.type.startsWith('audio/') || f.type.startsWith('video/')) {
+          mediaFiles.push(item);
+        } else if (SUB_EXT.test(f.name)) {
+          subFiles.push(item);
+        }
+      }
+
+      mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
+      playlist = mediaFiles.map(m => {
+        const sub = matchSubtitle(m, subFiles);
+        return { ...m, subtitleFile: sub ? sub.file : null, subtitleName: sub ? sub.name : '' };
+      });
+
+      const matchedCount = playlist.filter(x => x.subtitleFile).length;
+      plSummary.textContent = `${playlist.length} 个媒体 · 已匹配 ${matchedCount} 个字幕`;
+      renderPlaylist();
+      if (playlist.length) playTrack(0);
+      else subOverlay.textContent = '该文件夹内未找到音视频文件';
+    };
+
+    function renderPlaylist() {
+      if (!playlist.length) {
+        playlistEl.innerHTML = '<div class="pl-path" style="padding:8px">未找到媒体文件</div>';
+        return;
+      }
+      playlistEl.innerHTML = playlist.map((item, i) => `
+        <div class="pl-item ${i === trackIdx ? 'active' : ''}" onclick="playTrack(${i})">
+          <div style="min-width:0;flex:1">
+            <div class="pl-name">#${i + 1} ${escapeHtml(item.name)}</div>
+            <div class="pl-path">${escapeHtml(item.dir || '根目录')}${item.subtitleName ? ' · 字幕: ' + escapeHtml(item.subtitleName) : ''}</div>
+          </div>
+          <span class="badge ${item.subtitleFile ? 'ok' : ''}">${item.subtitleFile ? '字幕已配' : '无字幕'}</span>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
+    function parseSubtitleText(raw) {
+      const text = raw.replace(/\r/g, '').trim();
+      if (!text) return [];
+
+      // LRC 格式
+      if (/^\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/m.test(text)) {
+        const lines = text.split('\n');
+        const rows = [];
+        for (const line of lines) {
+          const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$/);
+          if (!m) continue;
+          const start = Number(m[1]) * 60 + Number(m[2]) + Number((m[3] || '0').padEnd(3, '0')) / 1000;
+          rows.push({ start, end: start + 4, text: m[4].trim() || '...' });
+        }
+        for (let i = 0; i < rows.length - 1; i++) rows[i].end = Math.max(rows[i].start + 0.5, rows[i + 1].start);
+        return rows;
+      }
+
+      // SRT / VTT 格式
+      const blocks = text.replace(/^WEBVTT[^\n]*\n+/i, '').split(/\n\n+/);
+      const res = [];
+      const t2s = (t) => {
+        const clean = t.trim().split(/\s+/)[0].replace('.', ',');
+        const parts = clean.split(':').map(Number);
+        let h = 0, m = 0, sMs = 0;
+        if (parts.length === 3) [h, m, sMs] = parts;
+        else if (parts.length === 2) [m, sMs] = parts;
+        const [hms, ms] = String(t).trim().split(/\s+/)[0].replace('.', ',').split(',');
+        const segs = hms.split(':').map(Number);
+        if (segs.length === 3) { h = segs[0]; m = segs[1]; sMs = segs[2]; }
+        else if (segs.length === 2) { m = segs[0]; sMs = segs[1]; }
+        return h * 3600 + m * 60 + sMs + Number((ms || '0').padEnd(3, '0')) / 1000;
+      };
+      for (const b of blocks) {
+        const ls = b.split('\n').map(x => x.trim()).filter(Boolean);
+        const tl = ls.find(l => l.includes('-->'));
+        if (!tl) continue;
+        const [a, bStr] = tl.split('-->');
+        const body = ls.slice(ls.indexOf(tl) + 1).join(' ');
+        if (body) res.push({ start: t2s(a), end: t2s(bStr), text: body });
+      }
+      return res;
+    }
+
+    function loadSubtitleFile(file, fallbackLabel) {
+      if (!file) {
+        sentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕（可点 ⚡ 切句）' }];
+        idx = 0;
+        subOverlay.textContent = fallbackLabel || '无匹配字幕';
+        matchInfo.textContent = '字幕: 无';
+        renderList();
+        return;
+      }
+      const rd = new FileReader();
+      rd.onload = () => {
+        const parsed = parseSubtitleText(rd.result);
+        if (parsed.length) {
+          sentences = parsed;
+          idx = 0;
+          subOverlay.textContent = parsed[0].text;
+          matchInfo.textContent = `字幕: ${file.name}`;
+          renderList();
+        } else {
+          loadSubtitleFile(null, `字幕解析为空: ${file.name}`);
+        }
+      };
+      rd.readAsText(file, 'utf-8');
+    }
+
+    function playTrack(i) {
+      if (!playlist.length) return;
+      if (i < 0 || i >= playlist.length) return;
+      trackIdx = i;
+      const item = playlist[i];
+      if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
+      const url = URL.createObjectURL(item.file);
+      player._blobUrl = url;
+      player.src = url;
+      player.playbackRate = Number(speedSelect.value) || 1;
+      player.load();
+      player.play().then(() => { playBtn.textContent = '⏸'; }).catch(() => {});
+      clearAB();
+      loadSubtitleFile(item.subtitleFile, item.name);
+      renderPlaylist();
+      updateMediaSession();
+    }
 
     function renderList() {
       listEl.innerHTML = sentences.map((s, i) => `
         <div class="item ${i===idx?'active':''}" onclick="jump(${i})">
           <div class="item-meta"><span>#${i+1}</span><span>${fmt(s.start)} → ${fmt(s.end)}</span></div>
-          <div class="item-text ${masked?'masked':''}">${s.text}</div>
+          <div class="item-text ${masked?'masked':''}">${escapeHtml(s.text)}</div>
         </div>`).join('');
     }
 
@@ -188,48 +406,47 @@
 
     mediaInput.onchange = (e) => {
       const f = e.target.files[0]; if (!f) return;
-      player.src = URL.createObjectURL(f); player.load();
-      subOverlay.textContent = f.name; clearAB(); updateMediaSession();
+      const stem = stripExt(f.name).toLowerCase();
+      const matched = playlist.find(p => p.stemLower === stem);
+      playlist = [{
+        name: f.name, relPath: f.name, dir: '单文件', stem, stemLower: stem, normStem: normStem(f.name),
+        file: f, subtitleFile: matched ? matched.subtitleFile : null, subtitleName: matched ? matched.subtitleName : ''
+      }];
+      playTrack(0);
     };
 
     srtInput.onchange = (e) => {
       const f = e.target.files[0]; if (!f) return;
-      const rd = new FileReader();
-      rd.onload = () => {
-        const blocks = rd.result.replace(/\r/g,'').trim().split(/\n\n+/);
-        const res = [];
-        for (const b of blocks) {
-          const ls = b.split('\n');
-          const tl = ls.find(l => l.includes('-->'));
-          if (!tl) continue;
-          const [a, bStr] = tl.split('-->').map(x => x.trim());
-          const t2s = t => {
-            const [hms, ms] = t.replace('.',',').split(',');
-            const [h,m,s] = hms.split(':').map(Number);
-            return h*3600 + m*60 + s + Number(ms||0)/1000;
-          };
-          res.push({ start: t2s(a), end: t2s(bStr), text: ls.slice(ls.indexOf(tl)+1).join(' ') });
-        }
-        if (res.length) { sentences = res; idx = 0; renderList(); }
-      };
-      rd.readAsText(f, 'utf-8');
+      if (trackIdx >= 0 && playlist[trackIdx]) {
+        playlist[trackIdx].subtitleFile = f;
+        playlist[trackIdx].subtitleName = f.name;
+        renderPlaylist();
+      }
+      loadSubtitleFile(f, f.name);
+    };
+
+    player.onended = () => {
+      playBtn.textContent = '▶';
+      if (trackIdx >= 0 && trackIdx + 1 < playlist.length) {
+        playTrack(trackIdx + 1);
+      }
     };
 
     function togglePlay() {
-      if (!player.src) { logCmd('播放/暂停（请先导入音视频）'); return; }
+      if (!player.src) { logCmd('播放/暂停（请先导入文件夹或媒体）'); return; }
       if (player.paused) { player.play(); playBtn.textContent = '⏸'; logCmd('命令：播放'); }
       else { player.pause(); playBtn.textContent = '▶'; logCmd('命令：暂停'); }
       updateMediaSession();
     }
     function seekBy(sec) {
-      if (!player.duration) { logCmd(`命令：快进/后退 ${sec}s（未加载媒体）`); return; }
+      if (!player.duration) { logCmd(`命令：${sec>0?'快进':'后退'} ${Math.abs(sec)}s（未加载媒体）`); return; }
       player.currentTime = Math.max(0, Math.min(player.duration, player.currentTime + sec));
       logCmd(`命令：${sec > 0 ? '快进' : '后退'} ${Math.abs(sec)}s`);
     }
     function setSpeed(val) {
       player.playbackRate = val;
       speedSelect.value = String(val);
-      logCmd(`命令：倍速切换为 ${val}x`);
+      logCmd(`命令：倍速 ${val}x`);
       updateMediaSession();
     }
     function stepSpeed(delta) {
@@ -240,7 +457,11 @@
     function jump(i) {
       if (i<0 || i>=sentences.length) return;
       idx = i; lCount = 0; clearTimeout(timer);
-      if (player.src) { player.currentTime = sentences[i].start; player.play(); playBtn.textContent = '⏸'; }
+      if (player.src && isFinite(sentences[i].start)) {
+        player.currentTime = Math.min(player.duration || sentences[i].start, sentences[i].start);
+        player.play().catch(() => {});
+        playBtn.textContent = '⏸';
+      }
       subOverlay.textContent = sentences[i].text;
       renderList(); updateMediaSession();
     }
@@ -250,7 +471,7 @@
     const setB = () => { ptB = player.currentTime||0; updateAB(); };
     const clearAB = () => { ptA = ptB = null; updateAB(); };
     const updateAB = () => abStatus.textContent = (ptA!==null&&ptB!==null) ? `AB: ${fmt(ptA)}-${fmt(ptB)}` : (ptA!==null ? `A: ${fmt(ptA)}` : 'AB: 未设置');
-    const toggleLoop = () => { sLoop = !sLoop; loopBtn.classList.toggle('btn-active', sLoop); };
+    const toggleLoop = () => { sLoop = !sLoop; loopBtn.classList.toggle('btn-active', sLoop); logCmd(sLoop ? '单句循环：开' : '单句循环：关'); };
     const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); };
     const toggleMask = () => { masked = !masked; subOverlay.classList.toggle('hidden', masked); maskBtn.classList.toggle('btn-active', masked); renderList(); };
     const toggleTheme = () => {
@@ -263,7 +484,6 @@
       sentences = res; idx = 0; renderList();
     };
 
-    // 防休眠（Screen Wake Lock）
     let wakeLock = null;
     async function toggleWakeLock() {
       if (!('wakeLock' in navigator)) { logCmd('当前环境不支持 Wake Lock，请使用后台保活'); return; }
@@ -275,14 +495,10 @@
           wakeLock.addEventListener('release', () => { wakeLock = null; wakeBtn.classList.remove('btn-active'); });
         } catch { logCmd('开启防休眠失败'); }
       } else {
-        await wakeLock.release();
-        wakeLock = null;
-        wakeBtn.classList.remove('btn-active');
-        logCmd('已关闭：屏幕常亮');
+        await wakeLock.release(); wakeLock = null; wakeBtn.classList.remove('btn-active');
       }
     }
 
-    // 后台保活（极低音量 Web Audio 静音心跳）
     let audioCtx = null, keepOsc = null;
     function toggleKeepAlive() {
       if (!keepOsc) {
@@ -290,17 +506,12 @@
         keepOsc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         gain.gain.value = 0.0001;
-        keepOsc.connect(gain);
-        gain.connect(audioCtx.destination);
-        keepOsc.start();
+        keepOsc.connect(gain); gain.connect(audioCtx.destination); keepOsc.start();
         keepAliveBtn.classList.add('btn-active');
         logCmd('已开启：后台保活心跳');
       } else {
-        keepOsc.stop();
-        keepOsc.disconnect();
-        keepOsc = null;
+        keepOsc.stop(); keepOsc.disconnect(); keepOsc = null;
         keepAliveBtn.classList.remove('btn-active');
-        logCmd('已关闭：后台保活心跳');
       }
     }
 
@@ -323,33 +534,66 @@
       if (f!==-1 && f!==idx) { idx=f; subOverlay.textContent=sentences[f].text; renderList(); updateMediaSession(); }
     };
 
-    function updateMediaSession() {
-      if (!('mediaSession' in navigator)) return;
-      const s = sentences[idx];
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: s ? `#${idx+1} ${s.text}` : '一心复读机',
-        artist: `倍速 ${player.playbackRate}x`, album: '本地精听'
-      });
-      navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
-      navigator.mediaSession.setActionHandler('play', () => { togglePlay(); logCmd('媒体键: play'); });
-      navigator.mediaSession.setActionHandler('pause', () => { togglePlay(); logCmd('媒体键: pause'); });
-      navigator.mediaSession.setActionHandler('previoustrack', () => { prevSentence(); logCmd('媒体键: previoustrack'); });
-      navigator.mediaSession.setActionHandler('nexttrack', () => { nextSentence(); logCmd('媒体键: nexttrack'); });
-      navigator.mediaSession.setActionHandler('seekbackward', () => { seekBy(-3); logCmd('媒体键: seekbackward'); });
-      navigator.mediaSession.setActionHandler('seekforward', () => { seekBy(3); logCmd('媒体键: seekforward'); });
+    let tapTimer = null, lastCode = '', tapCount = 0;
+    function dispatchMediaKey(code) {
+      if (code === lastCode && tapTimer) tapCount++;
+      else { clearTimeout(tapTimer); lastCode = code; tapCount = 1; }
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(() => {
+        const mode = doubleTapMode.value;
+        if (code === 'MediaPlayPause') {
+          if (tapCount >= 2) toggleLoop();
+          else togglePlay();
+        } else if (code === 'MediaTrackNext') {
+          if (tapCount >= 2) {
+            if (mode === 'speed_only') stepSpeed(1);
+            else seekBy(3);
+          } else {
+            nextSentence();
+          }
+        } else if (code === 'MediaTrackPrevious') {
+          if (tapCount >= 2) {
+            if (mode === 'speed_only' || mode === 'seek_speed') stepSpeed(-1);
+            else seekBy(-3);
+          } else {
+            prevSentence();
+          }
+        }
+        tapTimer = null; lastCode = ''; tapCount = 0;
+      }, 450);
     }
 
-    // 蓝牙遥控器/键盘事件监听 + 实时命令回显
+    function updateMediaSession() {
+      if (!('mediaSession' in navigator)) return;
+      const curTrack = playlist[trackIdx];
+      const s = sentences[idx];
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '一心复读机'),
+        artist: curTrack ? `${curTrack.name} · ${player.playbackRate}x` : `倍速 ${player.playbackRate}x`,
+        album: curTrack?.dir || '本地精听'
+      });
+      navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
+      navigator.mediaSession.setActionHandler('play', () => dispatchMediaKey('MediaPlayPause'));
+      navigator.mediaSession.setActionHandler('pause', () => dispatchMediaKey('MediaPlayPause'));
+      navigator.mediaSession.setActionHandler('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
+      navigator.mediaSession.setActionHandler('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-3));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekBy(3));
+    }
+
     document.addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT') return;
-      logCmd(`按键 key="${e.key}" code="${e.code}"`);
-      if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); togglePlay(); }
-      else if (e.code === 'ArrowLeft' || e.code === 'PageUp') { e.preventDefault(); prevSentence(); }
-      else if (e.code === 'ArrowRight' || e.code === 'PageDown') { e.preventDefault(); nextSentence(); }
-      else if (e.code === 'ArrowUp' || e.key === 'MediaFastForward') { e.preventDefault(); seekBy(3); }
-      else if (e.code === 'ArrowDown' || e.key === 'MediaRewind') { e.preventDefault(); seekBy(-3); }
-      else if (e.key === '[' || e.key === '-') { e.preventDefault(); stepSpeed(-1); }
-      else if (e.key === ']' || e.key === '=') { e.preventDefault(); stepSpeed(1); }
+      if (e.target.tagName === 'INPUT' || e.repeat) return;
+      const code = e.code || e.key;
+      if (code === 'MediaPlayPause' || e.keyCode === 179) { e.preventDefault(); dispatchMediaKey('MediaPlayPause'); }
+      else if (code === 'MediaTrackNext' || e.keyCode === 176) { e.preventDefault(); dispatchMediaKey('MediaTrackNext'); }
+      else if (code === 'MediaTrackPrevious' || e.keyCode === 177) { e.preventDefault(); dispatchMediaKey('MediaTrackPrevious'); }
+      else if (code === 'Space') { e.preventDefault(); togglePlay(); }
+      else if (code === 'ArrowLeft' || code === 'PageUp') prevSentence();
+      else if (code === 'ArrowRight' || code === 'PageDown') nextSentence();
+      else if (code === 'ArrowUp') seekBy(3);
+      else if (code === 'ArrowDown') seekBy(-3);
+      else if (e.key === '[' || e.key === '-') stepSpeed(-1);
+      else if (e.key === ']' || e.key === '=') stepSpeed(1);
     });
 
     let mr, chunks = [];
@@ -369,3 +613,4 @@
   </script>
 </body>
 </html>
+
