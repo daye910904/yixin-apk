@@ -78,7 +78,6 @@ jobs:
               public static final String ACTION_TOGGLE = "com.local.yixin.action.TOGGLE";
               public static final String ACTION_PREV = "com.local.yixin.action.PREV";
               public static final String ACTION_NEXT = "com.local.yixin.action.NEXT";
-              public static final String ACTION_MEDIA_EVENT = "com.local.yixin.MEDIA_KEY";
 
               private MediaSessionCompat mediaSession;
               private String currentTitle = "一心复读机";
@@ -101,38 +100,37 @@ jobs:
                   mediaSession.setCallback(new MediaSessionCompat.Callback() {
                       @Override
                       public void onPlay() {
-                          emitKey("MediaPlay");
+                          isPlaying = true;
+                          MainActivity.dispatchKeyFromService("MediaPlay");
+                          pushStateAndNotification();
                       }
 
                       @Override
                       public void onPause() {
-                          emitKey("MediaPause");
+                          isPlaying = false;
+                          MainActivity.dispatchKeyFromService("MediaPause");
+                          pushStateAndNotification();
                       }
 
                       @Override
                       public void onSkipToPrevious() {
-                          emitKey("MediaTrackPrevious");
+                          MainActivity.dispatchKeyFromService("MediaTrackPrevious");
                       }
 
                       @Override
                       public void onSkipToNext() {
-                          emitKey("MediaTrackNext");
+                          MainActivity.dispatchKeyFromService("MediaTrackNext");
                       }
 
                       @Override
                       public void onStop() {
-                          emitKey("MediaPause");
+                          isPlaying = false;
+                          MainActivity.dispatchKeyFromService("MediaPause");
+                          pushStateAndNotification();
                       }
                   });
                   mediaSession.setActive(true);
                   pushPlaybackState();
-              }
-
-              private void emitKey(String code) {
-                  Intent ev = new Intent(ACTION_MEDIA_EVENT);
-                  ev.setPackage(getPackageName());
-                  ev.putExtra("code", code);
-                  sendBroadcast(ev);
               }
 
               @Override
@@ -155,16 +153,22 @@ jobs:
                   }
 
                   if (ACTION_TOGGLE.equals(action)) {
-                      emitKey("MediaPlayPause");
+                      MainActivity.dispatchKeyFromService("MediaPlayPause");
                   } else if (ACTION_PREV.equals(action)) {
-                      emitKey("MediaTrackPrevious");
+                      MainActivity.dispatchKeyFromService("MediaTrackPrevious");
                   } else if (ACTION_NEXT.equals(action)) {
-                      emitKey("MediaTrackNext");
+                      MainActivity.dispatchKeyFromService("MediaTrackNext");
                   }
 
                   startAsForeground(buildNotification());
                   pushPlaybackState();
                   return START_STICKY;
+              }
+
+              private void pushStateAndNotification() {
+                  pushPlaybackState();
+                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                  if (nm != null) nm.notify(NOTIF_ID, buildNotification());
               }
 
               private void pushPlaybackState() {
@@ -262,10 +266,7 @@ jobs:
           package com.local.yixin;
 
           import android.Manifest;
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
           import android.content.Intent;
-          import android.content.IntentFilter;
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
@@ -275,22 +276,42 @@ jobs:
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
+          import java.lang.ref.WeakReference;
+          import java.util.ArrayList;
+          import java.util.List;
 
           public class MainActivity extends BridgeActivity {
-              private final BroadcastReceiver mediaKeyReceiver = new BroadcastReceiver() {
-                  @Override
-                  public void onReceive(Context context, Intent intent) {
-                      String code = intent != null ? intent.getStringExtra("code") : null;
-                      if (code != null) {
-                          sendKeyToWeb(code);
-                      }
-                  }
-              };
+              private static WeakReference<MainActivity> instanceRef = new WeakReference<>(null);
+              private static final List<String> pendingKeys = new ArrayList<>();
 
               public class AndroidBridge {
                   @JavascriptInterface
                   public void setPlaybackState(boolean playing, String title, String text) {
                       runOnUiThread(() -> startPlaybackService(title, text, playing));
+                  }
+              }
+
+              public static void dispatchKeyFromService(String code) {
+                  if (code == null) return;
+                  MainActivity act = instanceRef.get();
+                  if (act != null && act.getBridge() != null && act.getBridge().getWebView() != null) {
+                      act.sendKeyToWeb(code);
+                  } else {
+                      synchronized (pendingKeys) {
+                          pendingKeys.add(code);
+                      }
+                  }
+              }
+
+              private void flushPendingKeys() {
+                  List<String> copy;
+                  synchronized (pendingKeys) {
+                      if (pendingKeys.isEmpty()) return;
+                      copy = new ArrayList<>(pendingKeys);
+                      pendingKeys.clear();
+                  }
+                  for (String code : copy) {
+                      sendKeyToWeb(code);
                   }
               }
 
@@ -307,6 +328,7 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  instanceRef = new WeakReference<>(this);
                   if (Build.VERSION.SDK_INT >= 33) {
                       if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                               != PackageManager.PERMISSION_GRANTED) {
@@ -335,22 +357,27 @@ jobs:
               @Override
               public void onStart() {
                   super.onStart();
+                  instanceRef = new WeakReference<>(this);
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
                   }
-                  IntentFilter f = new IntentFilter(PlaybackForegroundService.ACTION_MEDIA_EVENT);
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      registerReceiver(mediaKeyReceiver, f, Context.RECEIVER_NOT_EXPORTED);
-                  } else {
-                      registerReceiver(mediaKeyReceiver, f);
-                  }
-                  startPlaybackService("一心复读机", "就绪 · 1.0x", false);
+                  startPlaybackService("一心复读机", "媒体控制已就绪", false);
+                  flushPendingKeys();
               }
 
               @Override
-              public void onStop() {
-                  try { unregisterReceiver(mediaKeyReceiver); } catch (Exception ignored) {}
-                  super.onStop();
+              public void onResume() {
+                  super.onResume();
+                  instanceRef = new WeakReference<>(this);
+                  flushPendingKeys();
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (instanceRef.get() == this) {
+                      instanceRef.clear();
+                  }
+                  super.onDestroy();
               }
 
               @Override
