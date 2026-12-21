@@ -49,7 +49,7 @@
     .item-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 3px; }
     .item-text { font-size: 14px; line-height: 1.45; }
     .masked { filter: blur(5px); }
-    .hint { font-size: 11px; color: var(--muted); padding: 0 12px 10px; }
+    .hint { font-size: 11px; color: var(--muted); padding: 0 12px 10px; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -104,7 +104,7 @@
         </div>
       </div>
       <div class="hint">
-        控制器：单按播放/暂停、上句、下句｜双击播放键：重复当前句｜双击上一首：降速至 1.0x｜双击下一首：加速至 1.0x
+        蓝牙控制：单按（播放暂停/上句/下句）｜双击播放键：切换重复当前整句｜双击上一首：降速｜双击下一首：加速｜三击上一首/下一首：恢复 1.0x
       </div>
     </div>
 
@@ -145,7 +145,6 @@
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
     const speedSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-    // playlists: { [listName]: { name, tracks: [{ name, relPath, dir, stem, stemLower, normStem, file, subtitleFile, subtitleName, lastPos }], lastTrackIdx, speed } }
     let playlists = {};
     let currentListName = '';
     let trackIdx = -1;
@@ -229,7 +228,10 @@
       currentListName = rootName;
       refreshListSelect();
       renderPlaylist();
-      if (tracks.length) playTrack(Math.min(playlists[rootName].lastTrackIdx || 0, tracks.length - 1), tracks[playlists[rootName].lastTrackIdx || 0]?.lastPos || 0);
+      if (tracks.length) {
+        const startIdx = Math.min(playlists[rootName].lastTrackIdx || 0, tracks.length - 1);
+        playTrack(startIdx, tracks[startIdx]?.lastPos || 0);
+      }
       saveMeta();
     };
 
@@ -379,6 +381,9 @@
       loadSubtitleFile(f, f.name, player.currentTime || 0);
     };
 
+    player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); };
+    player.onpause = () => { playBtn.textContent = '▶'; saveProgressNow(); saveMeta(); updateMediaSession(); };
+    player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
     player.onended = () => {
       playBtn.textContent = '▶';
       const pl = playlists[currentListName];
@@ -387,9 +392,8 @@
 
     function togglePlay() {
       if (!player.src) return;
-      if (player.paused) { player.play().catch(()=>{}); playBtn.textContent = '⏸'; ensureKeepAlive(); }
-      else { player.pause(); playBtn.textContent = '▶'; saveProgressNow(); saveMeta(); }
-      updateMediaSession();
+      if (player.paused) player.play().catch(()=>{});
+      else player.pause();
     }
 
     function setSpeed(val, persist = true) {
@@ -400,20 +404,10 @@
       updateMediaSession();
     }
 
-    // 双击上一首：降速直到 1.0x；双击下一首：加速直到 1.0x
-    function stepSpeedTowardNormal(dir) {
+    function stepSpeed(delta) {
       const cur = Number(speedSelect.value) || 1;
       const curIdx = speedSteps.indexOf(cur);
-      const normIdx = speedSteps.indexOf(1);
-      if (curIdx === -1) { setSpeed(1); return; }
-      let nextIdx = curIdx;
-      if (dir < 0) {
-        if (cur > 1) nextIdx = Math.max(normIdx, curIdx - 1);
-        else if (cur < 1) nextIdx = Math.min(normIdx, curIdx + 1);
-      } else {
-        if (cur < 1) nextIdx = Math.min(normIdx, curIdx + 1);
-        else if (cur > 1) nextIdx = Math.max(normIdx, curIdx - 1);
-      }
+      const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 2 : curIdx) + delta));
       setSpeed(speedSteps[nextIdx]);
     }
 
@@ -423,7 +417,6 @@
       if (player.src && isFinite(sentences[i].start)) {
         player.currentTime = Math.min(player.duration || sentences[i].start, sentences[i].start);
         player.play().catch(() => {});
-        playBtn.textContent = '⏸';
       }
       subOverlay.textContent = sentences[i].text;
       renderList(); updateMediaSession();
@@ -432,16 +425,11 @@
     const prevSentence = () => jump(Math.max(0, idx - 1));
     const nextSentence = () => jump(Math.min(sentences.length - 1, idx + 1));
 
-    function repeatCurrentSentence() {
-      repeatSentence = true;
-      repeatBtn.classList.add('btn-active');
-      jump(idx);
-    }
-
     function toggleRepeatSentence() {
       repeatSentence = !repeatSentence;
       repeatBtn.classList.toggle('btn-active', repeatSentence);
       if (repeatSentence) jump(idx);
+      else updateMediaSession();
     }
 
     const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); };
@@ -456,13 +444,12 @@
       } else { await wakeLock.release(); wakeLock = null; wakeBtn.classList.remove('btn-active'); }
     }
 
-    // 后台/锁屏保活心跳
     let audioCtx = null, keepOsc = null;
     function ensureKeepAlive() {
-      if (keepOsc) return;
       try {
         audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === 'suspended') audioCtx.resume();
+        if (keepOsc) return;
         keepOsc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         gain.gain.value = 0.0001;
@@ -486,7 +473,6 @@
       if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); saveMeta(); }
     };
 
-    // 蓝牙控制器单按 / 双按识别
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
       if (code === lastCode && tapTimer) tapCount++;
@@ -494,17 +480,19 @@
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
         if (code === 'MediaPlayPause') {
-          if (tapCount >= 2) repeatCurrentSentence();
+          if (tapCount >= 2) toggleRepeatSentence();
           else togglePlay();
         } else if (code === 'MediaTrackPrevious') {
-          if (tapCount >= 2) stepSpeedTowardNormal(-1);
+          if (tapCount >= 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(-1);
           else prevSentence();
         } else if (code === 'MediaTrackNext') {
-          if (tapCount >= 2) stepSpeedTowardNormal(1);
+          if (tapCount >= 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(1);
           else nextSentence();
         }
         tapTimer = null; lastCode = ''; tapCount = 0;
-      }, 360);
+      }, 420);
     }
 
     function updateMediaSession() {
@@ -517,16 +505,39 @@
         album: repeatSentence ? '单句重复中' : '一心复读机'
       });
       navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
-      navigator.mediaSession.setActionHandler('play', () => { ensureKeepAlive(); togglePlay(); });
-      navigator.mediaSession.setActionHandler('pause', () => { togglePlay(); });
-      navigator.mediaSession.setActionHandler('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
-      navigator.mediaSession.setActionHandler('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+      const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
+      safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
+      safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
+      safeSet('stop', () => { if (!player.paused) player.pause(); });
+      safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
+      safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+      safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
+      safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
+
+      try {
+        if (window.AndroidBridge?.updateNotification) {
+          window.AndroidBridge.updateNotification(
+            s ? `#${idx + 1} ${s.text}` : (curTrack?.name || '一心复读机'),
+            `${player.paused ? '已暂停' : '播放中'} · ${player.playbackRate}x`
+          );
+        }
+      } catch {}
     }
+
+    window.addEventListener('yixin-media-key', (e) => {
+      const code = e?.detail?.code || e?.detail;
+      if (code) dispatchMediaKey(String(code));
+    });
+    window.addEventListener('message', (e) => {
+      if (e?.data?.type === 'yixin-media-key' && e.data.code) dispatchMediaKey(String(e.data.code));
+    });
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { saveProgressNow(); saveMeta(); ensureKeepAlive(); }
+      else { ensureKeepAlive(); }
       updateMediaSession();
     });
+    window.addEventListener('focus', () => { ensureKeepAlive(); updateMediaSession(); });
 
     document.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.repeat) return;
