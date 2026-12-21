@@ -565,32 +565,25 @@
 
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
-      if (code === 'MediaPlay') {
-        if (player.src && player.paused) player.play().catch(() => {});
-        return;
-      }
-      if (code === 'MediaPause') {
-        if (!player.paused) player.pause();
-        return;
-      }
-      if (code === lastCode && tapTimer) tapCount++;
-      else { clearTimeout(tapTimer); lastCode = code; tapCount = 1; }
+      const norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
+      if (norm === lastCode && tapTimer) tapCount++;
+      else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
-        if (code === 'MediaPlayPause') {
+        if (norm === 'MediaPlayPause') {
           if (tapCount >= 2) toggleRepeatSentence();
           else togglePlay();
-        } else if (code === 'MediaTrackPrevious') {
+        } else if (norm === 'MediaTrackPrevious') {
           if (tapCount >= 3) setSpeed(1);
           else if (tapCount === 2) stepSpeed(-1);
           else prevSentence();
-        } else if (code === 'MediaTrackNext') {
+        } else if (norm === 'MediaTrackNext') {
           if (tapCount >= 3) setSpeed(1);
           else if (tapCount === 2) stepSpeed(1);
           else nextSentence();
         }
         tapTimer = null; lastCode = ''; tapCount = 0;
-      }, 420);
+      }, 450);
     }
 
     function updateMediaSession() {
@@ -607,9 +600,9 @@
         });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
         const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
-        safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlay'); });
-        safeSet('pause', () => dispatchMediaKey('MediaPause'));
-        safeSet('stop', () => dispatchMediaKey('MediaPause'));
+        safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
+        safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
+        safeSet('stop', () => { if (!player.paused) player.pause(); });
         safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
         safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
         safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
