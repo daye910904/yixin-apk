@@ -36,197 +36,195 @@ jobs:
 
       - name: Add foreground media service, key forwarding & permissions
         run: |
-          python3 - << 'EOF'
-          from pathlib import Path
+          set -e
+          PKG_DIR="android/app/src/main/java/com/local/yixin"
+          mkdir -p "$PKG_DIR"
+
+          cat << 'JAVA_EOF' > "$PKG_DIR/PlaybackForegroundService.java"
+          package com.local.yixin;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.Build;
+          import android.os.IBinder;
+          import androidx.core.app.NotificationCompat;
+
+          public class PlaybackForegroundService extends Service {
+              public static final String CHANNEL_ID = "yixin_playback_channel";
+              public static final int NOTIF_ID = 1001;
+
+              public static final String ACTION_START = "com.local.yixin.action.START";
+              public static final String ACTION_STOP = "com.local.yixin.action.STOP";
+              public static final String ACTION_TOGGLE = "com.local.yixin.action.TOGGLE";
+              public static final String ACTION_PREV = "com.local.yixin.action.PREV";
+              public static final String ACTION_NEXT = "com.local.yixin.action.NEXT";
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  createChannel();
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  String action = intent != null ? intent.getAction() : ACTION_START;
+                  if (ACTION_STOP.equals(action)) {
+                      stopForeground(STOP_FOREGROUND_REMOVE);
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+
+                  String title = (intent != null && intent.getStringExtra("title") != null)
+                          ? intent.getStringExtra("title") : "一心复读机";
+                  String text = (intent != null && intent.getStringExtra("text") != null)
+                          ? intent.getStringExtra("text") : "后台播放中";
+
+                  if (ACTION_TOGGLE.equals(action) || ACTION_PREV.equals(action) || ACTION_NEXT.equals(action)) {
+                      Intent ev = new Intent("com.local.yixin.MEDIA_KEY");
+                      ev.setPackage(getPackageName());
+                      ev.putExtra("code", ACTION_TOGGLE.equals(action) ? "MediaPlayPause"
+                              : ACTION_PREV.equals(action) ? "MediaTrackPrevious" : "MediaTrackNext");
+                      sendBroadcast(ev);
+                  }
+
+                  Notification n = buildNotification(title, text);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      int type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                              ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0;
+                      startForeground(NOTIF_ID, n, type);
+                  } else {
+                      startForeground(NOTIF_ID, n);
+                  }
+                  return START_STICKY;
+              }
+
+              private Notification buildNotification(String title, String text) {
+                  Intent openIntent = new Intent(this, MainActivity.class);
+                  openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent contentPi = PendingIntent.getActivity(
+                          this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+                  PendingIntent prevPi = actionPi(1, ACTION_PREV);
+                  PendingIntent togglePi = actionPi(2, ACTION_TOGGLE);
+                  PendingIntent nextPi = actionPi(3, ACTION_NEXT);
+
+                  return new NotificationCompat.Builder(this, CHANNEL_ID)
+                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setContentTitle(title)
+                          .setContentText(text)
+                          .setContentIntent(contentPi)
+                          .setOngoing(true)
+                          .setOnlyAlertOnce(true)
+                          .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .addAction(android.R.drawable.ic_media_previous, "上一句", prevPi)
+                          .addAction(android.R.drawable.ic_media_play, "播放/暂停", togglePi)
+                          .addAction(android.R.drawable.ic_media_next, "下一句", nextPi)
+                          .build();
+              }
+
+              private PendingIntent actionPi(int reqCode, String action) {
+                  Intent i = new Intent(this, PlaybackForegroundService.class);
+                  i.setAction(action);
+                  return PendingIntent.getService(this, reqCode, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              }
+
+              private void createChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                              CHANNEL_ID, "一心复读机后台播放", NotificationManager.IMPORTANCE_LOW);
+                      ch.setShowBadge(false);
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(ch);
+                  }
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          JAVA_EOF
+
+          cat << 'JAVA_EOF' > "$PKG_DIR/MainActivity.java"
+          package com.local.yixin;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.os.Build;
+          import android.view.KeyEvent;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              private final BroadcastReceiver mediaKeyReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      String code = intent != null ? intent.getStringExtra("code") : null;
+                      if (code != null && getBridge() != null) {
+                          getBridge().triggerWindowJSEvent("yixin-media-key", "{\"code\":\"" + code + "\"}");
+                      }
+                  }
+              };
+
+              public void startPlaybackService(String title, String text) {
+                  Intent i = new Intent(this, PlaybackForegroundService.class);
+                  i.setAction(PlaybackForegroundService.ACTION_START);
+                  i.putExtra("title", title);
+                  i.putExtra("text", text);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      startForegroundService(i);
+                  } else {
+                      startService(i);
+                  }
+              }
+
+              @Override
+              protected void onStart() {
+                  super.onStart();
+                  IntentFilter f = new IntentFilter("com.local.yixin.MEDIA_KEY");
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      registerReceiver(mediaKeyReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                  } else {
+                      registerReceiver(mediaKeyReceiver, f);
+                  }
+                  startPlaybackService("一心复读机", "后台保活已就绪");
+              }
+
+              @Override
+              protected void onStop() {
+                  try { unregisterReceiver(mediaKeyReceiver); } catch (Exception ignored) {}
+                  super.onStop();
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent event) {
+                  int kc = event.getKeyCode();
+                  String mapped = null;
+                  if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) mapped = "MediaPlayPause";
+                  else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) mapped = "MediaTrackPrevious";
+                  else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) mapped = "MediaTrackNext";
+                  if (mapped != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                      if (getBridge() != null) {
+                          getBridge().triggerWindowJSEvent("yixin-media-key", "{\"code\":\"" + mapped + "\"}");
+                      }
+                      return true;
+                  }
+                  return super.dispatchKeyEvent(event);
+              }
+          }
+          JAVA_EOF
+
+          python3 - << 'PYEOF'
           import xml.etree.ElementTree as ET
+          from pathlib import Path
 
-          pkg_dir = Path("android/app/src/main/java/com/local/yixin")
-          pkg_dir.mkdir(parents=True, exist_ok=True)
-
-          # 1. 前台媒体服务（通知栏 + 按钮广播兜底）
-          svc = pkg_dir / "PlaybackForegroundService.java"
-          svc.write_text("""package com.local.yixin;
-
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.app.Service;
-import android.content.Intent;
-import android.content.pm.ServiceInfo;
-import android.os.Build;
-import android.os.IBinder;
-import androidx.core.app.NotificationCompat;
-
-public class PlaybackForegroundService extends Service {
-    public static final String CHANNEL_ID = "yixin_playback_channel";
-    public static final int NOTIF_ID = 1001;
-
-    public static final String ACTION_START = "com.local.yixin.action.START";
-    public static final String ACTION_STOP = "com.local.yixin.action.STOP";
-    public static final String ACTION_TOGGLE = "com.local.yixin.action.TOGGLE";
-    public static final String ACTION_PREV = "com.local.yixin.action.PREV";
-    public static final String ACTION_NEXT = "com.local.yixin.action.NEXT";
-
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        createChannel();
-    }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : ACTION_START;
-        if (ACTION_STOP.equals(action)) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        String title = (intent != null && intent.getStringExtra("title") != null)
-                ? intent.getStringExtra("title") : "一心复读机";
-        String text = (intent != null && intent.getStringExtra("text") != null)
-                ? intent.getStringExtra("text") : "后台播放中";
-
-        if (ACTION_TOGGLE.equals(action) || ACTION_PREV.equals(action) || ACTION_NEXT.equals(action)) {
-            Intent ev = new Intent("com.local.yixin.MEDIA_KEY");
-            ev.setPackage(getPackageName());
-            ev.putExtra("code", ACTION_TOGGLE.equals(action) ? "MediaPlayPause"
-                    : ACTION_PREV.equals(action) ? "MediaTrackPrevious" : "MediaTrackNext");
-            sendBroadcast(ev);
-        }
-
-        Notification n = buildNotification(title, text);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            int type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0;
-            startForeground(NOTIF_ID, n, type);
-        } else {
-            startForeground(NOTIF_ID, n);
-        }
-        return START_STICKY;
-    }
-
-    private Notification buildNotification(String title, String text) {
-        Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent contentPi = PendingIntent.getActivity(
-                this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-
-        PendingIntent prevPi = actionPi(1, ACTION_PREV);
-        PendingIntent togglePi = actionPi(2, ACTION_TOGGLE);
-        PendingIntent nextPi = actionPi(3, ACTION_NEXT);
-
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setContentIntent(contentPi)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .addAction(android.R.drawable.ic_media_previous, "上一句", prevPi)
-                .addAction(android.R.drawable.ic_media_play, "播放/暂停", togglePi)
-                .addAction(android.R.drawable.ic_media_next, "下一句", nextPi)
-                .build();
-    }
-
-    private PendingIntent actionPi(int reqCode, String action) {
-        Intent i = new Intent(this, PlaybackForegroundService.class);
-        i.setAction(action);
-        return PendingIntent.getService(this, reqCode, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    private void createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID, "一心复读机后台播放", NotificationManager.IMPORTANCE_LOW);
-            ch.setShowBadge(false);
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
-        }
-    }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
-    }
-}
-""", encoding="utf-8")
-
-          # 2. 安全重写 MainActivity.java
-          main_java = pkg_dir / "MainActivity.java"
-          main_java.write_text("""package com.local.yixin;
-
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.os.Build;
-import android.view.KeyEvent;
-import com.getcapacitor.BridgeActivity;
-
-public class MainActivity extends BridgeActivity {
-    private final BroadcastReceiver mediaKeyReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            String code = intent != null ? intent.getStringExtra("code") : null;
-            if (code != null && getBridge() != null) {
-                getBridge().triggerWindowJSEvent("yixin-media-key", "{\\"code\\":\\"" + code + "\\"}");
-            }
-        }
-    };
-
-    public void startPlaybackService(String title, String text) {
-        Intent i = new Intent(this, PlaybackForegroundService.class);
-        i.setAction(PlaybackForegroundService.ACTION_START);
-        i.putExtra("title", title);
-        i.putExtra("text", text);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(i);
-        } else {
-            startService(i);
-        }
-    }
-
-    @Override
-    protected void onStart() {
-        super.onStart();
-        IntentFilter f = new IntentFilter("com.local.yixin.MEDIA_KEY");
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(mediaKeyReceiver, f, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(mediaKeyReceiver, f);
-        }
-        startPlaybackService("一心复读机", "后台保活已就绪");
-    }
-
-    @Override
-    protected void onStop() {
-        try { unregisterReceiver(mediaKeyReceiver); } catch (Exception ignored) {}
-        super.onStop();
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        int kc = event.getKeyCode();
-        String mapped = null;
-        if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) mapped = "MediaPlayPause";
-        else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) mapped = "MediaTrackPrevious";
-        else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) mapped = "MediaTrackNext";
-        if (mapped != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-            if (getBridge() != null) {
-                getBridge().triggerWindowJSEvent("yixin-media-key", "{\\"code\\":\\"" + mapped + "\\"}");
-            }
-            return true;
-        }
-        return super.dispatchKeyEvent(event);
-    }
-}
-""", encoding="utf-8")
-
-          # 3. 注入 AndroidManifest.xml 权限与 service 声明
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           if manifest_path.exists():
               ns = "http://schemas.android.com/apk/res/android"
@@ -239,9 +237,9 @@ public class MainActivity extends BridgeActivity {
                   "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
                   "android.permission.POST_NOTIFICATIONS",
               ]
-              existing_perms = {el.attrib.get(f"{{{ns}}}name") for el in root.findall("uses-permission")}
+              existing = {el.attrib.get(f"{{{ns}}}name") for el in root.findall("uses-permission")}
               for p in perms:
-                  if p not in existing_perms:
+                  if p not in existing:
                       root.insert(0, ET.Element("uses-permission", {f"{{{ns}}}name": p}))
               app = root.find("application")
               if app is not None:
@@ -253,7 +251,7 @@ public class MainActivity extends BridgeActivity {
                           f"{{{ns}}}foregroundServiceType": "mediaPlayback",
                       })
               tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          EOF
+          PYEOF
 
       - name: Build Debug APK
         working-directory: android
