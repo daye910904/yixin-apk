@@ -15,9 +15,9 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
-    header { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px; position: sticky; top: 0; z-index: 20; }
+    header { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; position: sticky; top: 0; z-index: 20; }
     .brand { font-weight: 700; font-size: 15px; white-space: nowrap; }
-    .btn { padding: 6px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; white-space: nowrap; }
+    .btn { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; white-space: nowrap; }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
     .btn-active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
     main { padding: 10px; display: flex; flex-direction: column; gap: 10px; max-width: 900px; width: 100%; margin: 0 auto; flex: 1; }
@@ -34,7 +34,7 @@
     .controls { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
     .play-btn { width: 48px; height: 48px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; }
-    select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; }
+    select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; max-width: 200px; }
     .panel-head { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; flex-wrap: wrap; }
     .playlist { max-height: 26vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
     .pl-item { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
@@ -55,13 +55,9 @@
 <body>
   <header>
     <div class="brand">🎧 一心复读机</div>
-    <div style="display:flex;gap:5px">
+    <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
-      <input type="file" id="mediaInput" accept="audio/*,video/*" hidden />
-      <input type="file" id="srtInput" accept=".srt,.lrc,.vtt,.txt" hidden />
       <button class="btn btn-primary" onclick="dirInput.click()">📁 添加文件夹</button>
-      <button class="btn" onclick="mediaInput.click()">媒体</button>
-      <button class="btn" onclick="srtInput.click()">字幕</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
   </header>
@@ -70,7 +66,7 @@
     <div class="card media-stage">
       <video id="player" playsinline></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
-      <div class="sub-overlay" id="subOverlay">点击「📁 添加文件夹」创建播放列表并自动匹配字幕</div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 添加文件夹」创建列表（按文件夹分列表并自动保存）</div>
     </div>
 
     <div class="card wave-box">
@@ -104,14 +100,14 @@
         </div>
       </div>
       <div class="hint">
-        蓝牙控制：单按（播放暂停/上句/下句）｜双击播放键：切换重复当前整句｜双击上一首：降速｜双击下一首：加速｜三击上一首/下一首：恢复 1.0x
+        蓝牙控制：单按（播放暂停/上句/下句）｜双击播放键：重复当前整句｜双击上一首：降速｜双击下一首：加速｜三击上一首/下一首：恢复 1.0x
       </div>
     </div>
 
     <div class="card">
       <div class="panel-head">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <strong>📂 播放列表</strong>
+          <strong>📂 文件夹列表</strong>
           <select id="listSelect" onchange="switchPlaylist(this.value)"></select>
           <span id="plSummary" style="color:var(--muted);font-size:12px">0 个媒体</span>
         </div>
@@ -129,7 +125,8 @@
   </main>
 
   <script>
-    const STORAGE_KEY = 'yixin_playlists_v1';
+    const DB_NAME = 'yixin_db_v1';
+    const STORE_NAME = 'playlists_store';
     const player = document.getElementById('player');
     const canvas = document.getElementById('waveCanvas');
     const ctx = canvas.getContext('2d');
@@ -145,7 +142,7 @@
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
     const speedSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-    let playlists = {};
+    let playlists = {}; // { [folderName]: { name, lastTrackIdx, speed, tracks: [...] } }
     let currentListName = '';
     let trackIdx = -1;
     let sentences = [{ start: 0, end: 9999, text: '导入文件夹后自动匹配字幕' }];
@@ -159,27 +156,96 @@
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
-    function saveMeta() {
-      const meta = { currentListName, lists: {} };
-      for (const [k, v] of Object.entries(playlists)) {
-        meta.lists[k] = {
-          lastTrackIdx: v.lastTrackIdx ?? 0,
-          speed: v.speed ?? 1,
-          positions: Object.fromEntries((v.tracks || []).map(t => [t.relPath || t.name, t.lastPos || 0]))
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+          }
         };
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(meta));
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
     }
 
-    function loadMeta() {
-      try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; }
+    async function persistAll() {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put({ id: 'meta', currentListName });
+        for (const [name, pl] of Object.entries(playlists)) {
+          store.put({
+            id: 'pl:' + name,
+            name,
+            lastTrackIdx: pl.lastTrackIdx || 0,
+            speed: pl.speed || 1,
+            tracks: (pl.tracks || []).map(t => ({
+              name: t.name,
+              relPath: t.relPath,
+              dir: t.dir,
+              stem: t.stem,
+              stemLower: t.stemLower,
+              normStem: t.normStem,
+              lastPos: t.lastPos || 0,
+              subtitleName: t.subtitleName || '',
+              mediaBlob: t.file || t.mediaBlob || null,
+              subtitleBlob: t.subtitleFile || t.subtitleBlob || null
+            }))
+          });
+        }
+      } catch {}
+    }
+
+    async function loadSavedPlaylists() {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const all = await new Promise((resolve, reject) => {
+          const r = store.getAll();
+          r.onsuccess = () => resolve(r.result || []);
+          r.onerror = () => reject(r.error);
+        });
+        let savedCurrent = '';
+        for (const item of all) {
+          if (item.id === 'meta') {
+            savedCurrent = item.currentListName || '';
+          } else if (item.id && item.id.startsWith('pl:')) {
+            playlists[item.name] = {
+              name: item.name,
+              lastTrackIdx: item.lastTrackIdx || 0,
+              speed: item.speed || 1,
+              tracks: (item.tracks || []).map(t => ({
+                ...t,
+                file: t.mediaBlob || null,
+                subtitleFile: t.subtitleBlob || null
+              }))
+            };
+          }
+        }
+        const names = Object.keys(playlists);
+        if (names.length) {
+          currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
+          refreshListSelect();
+          renderPlaylist();
+          const pl = playlists[currentListName];
+          setSpeed(pl.speed || 1, false);
+          const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
+          if (pl.tracks[startIdx]?.file) {
+            playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0, false);
+          }
+        }
+      } catch {}
     }
 
     function refreshListSelect() {
       const names = Object.keys(playlists);
       listSelect.innerHTML = names.length
         ? names.map(n => `<option value="${escapeHtml(n)}" ${n === currentListName ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')
-        : '<option value="">暂无列表</option>';
+        : '<option value="">暂无文件夹列表</option>';
     }
 
     function switchPlaylist(name) {
@@ -191,7 +257,7 @@
       renderPlaylist();
       const targetIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
       if (pl.tracks.length) playTrack(targetIdx, pl.tracks[targetIdx]?.lastPos || 0);
-      saveMeta();
+      persistAll();
     }
 
     function matchSubtitle(track, subFiles) {
@@ -204,35 +270,68 @@
         || (subFiles.length === 1 ? subFiles[0] : null);
     }
 
-    dirInput.onchange = (e) => {
+    dirInput.onchange = async (e) => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
-      const rootName = (files[0].webkitRelativePath || files[0].name).split('/')[0] || '未命名文件夹';
-      const mediaFiles = [], subFiles = [];
+
+      // 按选中文件夹分组：一个文件夹一个列表
+      const grouped = new Map();
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
-        const dir = parts.slice(0, -1).join('/');
-        const stem = stripExt(f.name);
-        const item = { name: f.name, relPath: rel, dir, stem, stemLower: stem.toLowerCase(), normStem: normStem(f.name), file: f };
-        if (MEDIA_EXT.test(f.name) || f.type.startsWith('audio/') || f.type.startsWith('video/')) mediaFiles.push(item);
-        else if (SUB_EXT.test(f.name)) subFiles.push(item);
+        const folderName = parts.length > 1 ? parts[0] : '未命名文件夹';
+        if (!grouped.has(folderName)) grouped.set(folderName, []);
+        grouped.get(folderName).push(f);
       }
-      mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
-      const meta = loadMeta().lists?.[rootName] || {};
-      const tracks = mediaFiles.map(m => {
-        const sub = matchSubtitle(m, subFiles);
-        return { ...m, subtitleFile: sub ? sub.file : null, subtitleName: sub ? sub.name : '', lastPos: meta.positions?.[m.relPath] || 0 };
-      });
-      playlists[rootName] = { name: rootName, tracks, lastTrackIdx: meta.lastTrackIdx || 0, speed: meta.speed || 1 };
-      currentListName = rootName;
-      refreshListSelect();
-      renderPlaylist();
-      if (tracks.length) {
-        const startIdx = Math.min(playlists[rootName].lastTrackIdx || 0, tracks.length - 1);
-        playTrack(startIdx, tracks[startIdx]?.lastPos || 0);
+
+      let lastFolder = '';
+      for (const [folderName, fList] of grouped.entries()) {
+        const mediaFiles = [], subFiles = [];
+        for (const f of fList) {
+          const rel = f.webkitRelativePath || f.name;
+          const parts = rel.split('/');
+          const dir = parts.slice(1, -1).join('/');
+          const stem = stripExt(f.name);
+          const item = { name: f.name, relPath: rel, dir, stem, stemLower: stem.toLowerCase(), normStem: normStem(f.name), file: f };
+          if (MEDIA_EXT.test(f.name) || f.type.startsWith('audio/') || f.type.startsWith('video/')) mediaFiles.push(item);
+          else if (SUB_EXT.test(f.name)) subFiles.push(item);
+        }
+        mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
+        const prev = playlists[folderName];
+        const prevPos = Object.fromEntries((prev?.tracks || []).map(t => [t.relPath || t.name, t.lastPos || 0]));
+        const tracks = mediaFiles.map(m => {
+          const sub = matchSubtitle(m, subFiles);
+          return {
+            ...m,
+            mediaBlob: m.file,
+            subtitleFile: sub ? sub.file : null,
+            subtitleBlob: sub ? sub.file : null,
+            subtitleName: sub ? sub.name : '',
+            lastPos: prevPos[m.relPath] || 0
+          };
+        });
+        playlists[folderName] = {
+          name: folderName,
+          tracks,
+          lastTrackIdx: Math.min(prev?.lastTrackIdx || 0, Math.max(0, tracks.length - 1)),
+          speed: prev?.speed || 1
+        };
+        lastFolder = folderName;
       }
-      saveMeta();
+
+      if (lastFolder) {
+        currentListName = lastFolder;
+        refreshListSelect();
+        renderPlaylist();
+        const pl = playlists[currentListName];
+        setSpeed(pl.speed || 1, false);
+        if (pl.tracks.length) {
+          const startIdx = pl.lastTrackIdx || 0;
+          playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0);
+        }
+      }
+      await persistAll();
+      e.target.value = '';
     };
 
     function renderPlaylist() {
@@ -303,20 +402,25 @@
           const found = parsed.findIndex(s => startPos >= s.start && startPos < s.end);
           idx = found >= 0 ? found : 0;
           subOverlay.textContent = sentences[idx].text;
-          matchInfo.textContent = `字幕: ${file.name}`;
+          matchInfo.textContent = `字幕: ${file.name || '已匹配'}`;
           renderList();
-        } else loadSubtitleFile(null, `字幕为空: ${file.name}`);
+        } else loadSubtitleFile(null, `字幕为空`);
       };
       rd.readAsText(file, 'utf-8');
     }
 
-    function playTrack(i, resumePos = 0) {
+    function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
       saveProgressNow();
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
+      if (!item.file) {
+        subOverlay.textContent = '文件丢失，请重新选择该文件夹';
+        renderPlaylist();
+        return;
+      }
       if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
       const url = URL.createObjectURL(item.file);
       player._blobUrl = url;
@@ -326,11 +430,13 @@
       speedLabel.textContent = `倍速 ${player.playbackRate}x`;
       player.onloadedmetadata = () => {
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
-        player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
+        if (autoPlay) {
+          player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
+        }
       };
       loadSubtitleFile(item.subtitleFile, item.name, resumePos);
       renderPlaylist();
-      saveMeta();
+      persistAll();
     }
 
     function saveProgressNow() {
@@ -366,23 +472,8 @@
       player.currentTime = ((e.clientX - r.left) / r.width) * player.duration;
     };
 
-    mediaInput.onchange = (e) => {
-      const f = e.target.files[0]; if (!f) return;
-      const name = '单曲列表';
-      const stem = stripExt(f.name);
-      playlists[name] = { name, tracks: [{ name: f.name, relPath: f.name, dir: '', stem, stemLower: stem.toLowerCase(), normStem: normStem(f.name), file: f, subtitleFile: null, subtitleName: '', lastPos: 0 }], lastTrackIdx: 0, speed: 1 };
-      currentListName = name; refreshListSelect(); playTrack(0);
-    };
-
-    srtInput.onchange = (e) => {
-      const f = e.target.files[0]; if (!f) return;
-      const pl = playlists[currentListName];
-      if (pl && pl.tracks[trackIdx]) { pl.tracks[trackIdx].subtitleFile = f; pl.tracks[trackIdx].subtitleName = f.name; renderPlaylist(); }
-      loadSubtitleFile(f, f.name, player.currentTime || 0);
-    };
-
     player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); };
-    player.onpause = () => { playBtn.textContent = '▶'; saveProgressNow(); saveMeta(); updateMediaSession(); };
+    player.onpause = () => { playBtn.textContent = '▶'; saveProgressNow(); persistAll(); updateMediaSession(); };
     player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
     player.onended = () => {
       playBtn.textContent = '▶';
@@ -400,7 +491,7 @@
       player.playbackRate = val;
       speedSelect.value = String(val);
       speedLabel.textContent = `倍速 ${val}x`;
-      if (persist && playlists[currentListName]) { playlists[currentListName].speed = val; saveMeta(); }
+      if (persist && playlists[currentListName]) { playlists[currentListName].speed = val; persistAll(); }
       updateMediaSession();
     }
 
@@ -470,7 +561,7 @@
       const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
       if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
       const now = Date.now();
-      if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); saveMeta(); }
+      if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
     };
 
     let tapTimer = null, lastCode = '', tapCount = 0;
@@ -513,27 +604,19 @@
       safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
       safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
       safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
-
-      try {
-        if (window.AndroidBridge?.updateNotification) {
-          window.AndroidBridge.updateNotification(
-            s ? `#${idx + 1} ${s.text}` : (curTrack?.name || '一心复读机'),
-            `${player.paused ? '已暂停' : '播放中'} · ${player.playbackRate}x`
-          );
-        }
-      } catch {}
     }
 
     window.addEventListener('yixin-media-key', (e) => {
-      const code = e?.detail?.code || e?.detail;
+      let detail = e?.detail;
+      if (typeof detail === 'string') {
+        try { detail = JSON.parse(detail); } catch {}
+      }
+      const code = detail?.code || detail;
       if (code) dispatchMediaKey(String(code));
-    });
-    window.addEventListener('message', (e) => {
-      if (e?.data?.type === 'yixin-media-key' && e.data.code) dispatchMediaKey(String(e.data.code));
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { saveProgressNow(); saveMeta(); ensureKeepAlive(); }
+      if (document.hidden) { saveProgressNow(); persistAll(); ensureKeepAlive(); }
       else { ensureKeepAlive(); }
       updateMediaSession();
     });
@@ -550,9 +633,11 @@
       else if (code === 'ArrowRight') nextSentence();
     });
 
-    refreshListSelect();
-    renderList();
-    drawWave();
+    loadSavedPlaylists().then(() => {
+      refreshListSelect();
+      renderList();
+      drawWave();
+    });
   </script>
 </body>
 </html>
