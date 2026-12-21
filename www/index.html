@@ -66,7 +66,7 @@
     <div class="card media-stage">
       <video id="player" playsinline></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
-      <div class="sub-overlay" id="subOverlay">点击「📁 添加文件夹」创建列表（按文件夹分列表并自动保存）</div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 添加文件夹」创建列表（一个文件夹一个列表并自动保存）</div>
     </div>
 
     <div class="card wave-box">
@@ -142,7 +142,7 @@
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
     const speedSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-    let playlists = {}; // { [folderName]: { name, lastTrackIdx, speed, tracks: [...] } }
+    let playlists = {};
     let currentListName = '';
     let trackIdx = -1;
     let sentences = [{ start: 0, end: 9999, text: '导入文件夹后自动匹配字幕' }];
@@ -274,7 +274,6 @@
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
 
-      // 按选中文件夹分组：一个文件夹一个列表
       const grouped = new Map();
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
@@ -404,7 +403,7 @@
           subOverlay.textContent = sentences[idx].text;
           matchInfo.textContent = `字幕: ${file.name || '已匹配'}`;
           renderList();
-        } else loadSubtitleFile(null, `字幕为空`);
+        } else loadSubtitleFile(null, '字幕为空');
       };
       rd.readAsText(file, 'utf-8');
     }
@@ -566,6 +565,14 @@
 
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
+      if (code === 'MediaPlay') {
+        if (player.src && player.paused) player.play().catch(() => {});
+        return;
+      }
+      if (code === 'MediaPause') {
+        if (!player.paused) player.pause();
+        return;
+      }
       if (code === lastCode && tapTimer) tapCount++;
       else { clearTimeout(tapTimer); lastCode = code; tapCount = 1; }
       clearTimeout(tapTimer);
@@ -587,23 +594,33 @@
     }
 
     function updateMediaSession() {
-      if (!('mediaSession' in navigator)) return;
       const curTrack = playlists[currentListName]?.tracks[trackIdx];
       const s = sentences[idx];
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '一心复读机'),
-        artist: `${currentListName || '本地'} · ${player.playbackRate}x`,
-        album: repeatSentence ? '单句重复中' : '一心复读机'
-      });
-      navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
-      const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
-      safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
-      safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
-      safeSet('stop', () => { if (!player.paused) player.pause(); });
-      safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
-      safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
-      safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
-      safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
+      const title = s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '一心复读机');
+      const artist = `${currentListName || '本地'} · ${player.playbackRate}x${repeatSentence ? ' · 单句重复' : ''}`;
+
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title,
+          artist,
+          album: repeatSentence ? '单句重复中' : '一心复读机'
+        });
+        navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
+        const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
+        safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlay'); });
+        safeSet('pause', () => dispatchMediaKey('MediaPause'));
+        safeSet('stop', () => dispatchMediaKey('MediaPause'));
+        safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+        safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
+      }
+
+      try {
+        if (window.AndroidBridge?.setPlaybackState) {
+          window.AndroidBridge.setPlaybackState(!player.paused, title, artist);
+        }
+      } catch {}
     }
 
     window.addEventListener('yixin-media-key', (e) => {
@@ -637,6 +654,7 @@
       refreshListSelect();
       renderList();
       drawWave();
+      updateMediaSession();
     });
   </script>
 </body>
