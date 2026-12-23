@@ -29,12 +29,16 @@
     .sub-overlay { position: absolute; bottom: 10px; left: 4%; right: 4%; text-align: center; background: rgba(0,0,0,0.68); color: #fff; padding: 6px 10px; border-radius: 8px; font-size: 15px; line-height: 1.4; pointer-events: none; }
     .sub-overlay.hidden { display: none; }
     .wave-box { padding: 10px 12px; }
-    .wave-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; gap: 8px; }
-    canvas { width: 100%; height: 64px; background: var(--bg); border-radius: 8px; display: block; }
+    .wave-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
+    canvas { width: 100%; height: 64px; background: var(--bg); border-radius: 8px; display: block; cursor: pointer; }
     .controls { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-    .play-btn { width: 48px; height: 48px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; }
-    select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; max-width: 200px; }
+    .play-btn { width: 48px; height: 48px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; cursor: pointer; }
+    select, input[type="number"] { padding: 5px 7px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; }
+    select { max-width: 200px; }
+    input[type="number"] { width: 68px; }
+    .tune-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg); font-size: 11px; color: var(--muted); }
+    .tune-bar label { display: inline-flex; align-items: center; gap: 4px; }
     .panel-head { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; flex-wrap: wrap; }
     .playlist { max-height: 26vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
     .pl-item { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
@@ -56,8 +60,10 @@
   <header>
     <div class="brand">🎧 一心复读机</div>
     <div style="display:flex;gap:6px">
-      <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
-      <button class="btn btn-primary" onclick="dirInput.click()">📁 添加文件夹</button>
+      <input type="file" id="dirInput" webkitdirectory directory hidden />
+      <input type="file" id="filesInput" multiple hidden />
+      <button class="btn btn-primary" onclick="dirInput.click()">📁 选文件夹</button>
+      <button class="btn" onclick="filesInput.click()">📄 选文件</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
   </header>
@@ -66,7 +72,7 @@
     <div class="card media-stage">
       <video id="player" playsinline></video>
       <div class="blind-overlay" id="blindOverlay"><div>🎧</div><div>盲听模式</div></div>
-      <div class="sub-overlay" id="subOverlay">点击「📁 添加文件夹」创建列表（一个文件夹一个列表并自动保存）</div>
+      <div class="sub-overlay" id="subOverlay">点击「📁 选文件夹」或「📄 选文件」创建列表（自动匹配字幕与保存进度）</div>
     </div>
 
     <div class="card wave-box">
@@ -99,8 +105,17 @@
           <button class="btn" id="maskBtn" onclick="toggleMask()">遮字</button>
         </div>
       </div>
+
+      <div class="tune-bar">
+        <label>偏移(s)<input type="number" id="subOffsetInput" step="0.05" value="0" onchange="updateTimingConfig()" /></label>
+        <label>首垫(s)<input type="number" id="startPadInput" step="0.02" min="0" max="1" value="0.06" onchange="updateTimingConfig()" /></label>
+        <label>尾垫(s)<input type="number" id="endPadInput" step="0.02" min="0" max="1" value="0.05" onchange="updateTimingConfig()" /></label>
+        <button class="btn" id="vadBtn" style="padding:4px 8px;font-size:11px" onclick="snapSentencesToSilence()">🎯 静音吸附</button>
+        <span id="vadStatus">未吸附</span>
+      </div>
+
       <div class="hint">
-        蓝牙控制：单按（播放暂停/上句/下句）｜双击播放键：重复当前整句｜双击上一首：降速｜双击下一首：加速｜三击上一首/下一首：恢复 1.0x
+        遥控器映射（防抖 280ms / 窗口 560ms）：播放键单按播放暂停、双击切换单句循环；上一首/下一首单按切句、双击降/加速、三击回 1.0x。
       </div>
     </div>
 
@@ -137,6 +152,7 @@
     const matchInfo = document.getElementById('matchInfo');
     const speedLabel = document.getElementById('speedLabel');
     const plSummary = document.getElementById('plSummary');
+    const vadStatus = document.getElementById('vadStatus');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
@@ -145,8 +161,11 @@
     let playlists = {};
     let currentListName = '';
     let trackIdx = -1;
-    let sentences = [{ start: 0, end: 9999, text: '导入文件夹后自动匹配字幕' }];
+    let rawSentences = [{ start: 0, end: 9999, text: '导入文件夹或文件后自动匹配字幕' }];
+    let sentences = rawSentences.slice();
     let idx = 0, repeatSentence = false, masked = false;
+    let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
+    let vadSnapped = false;
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
 
     const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
@@ -156,14 +175,86 @@
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
+    function applyTimingToSentences() {
+      const off = timingCfg.subOffset || 0;
+      sentences = rawSentences.map((s, i) => {
+        if (!isFinite(s.end) || s.end > 9000) return { ...s };
+        const start = Math.max(0, s.start + off);
+        const end = Math.max(start + 0.2, s.end + off);
+        return { ...s, start, end, _idx: i };
+      });
+      renderList();
+      if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+    }
+
+    function updateTimingConfig() {
+      timingCfg.subOffset = parseFloat(document.getElementById('subOffsetInput').value) || 0;
+      timingCfg.startPad = Math.max(0, parseFloat(document.getElementById('startPadInput').value) || 0);
+      timingCfg.endPad = Math.max(0, parseFloat(document.getElementById('endPadInput').value) || 0);
+      applyTimingToSentences();
+      persistAll();
+    }
+
+    function syncTimingInputs() {
+      document.getElementById('subOffsetInput').value = String(timingCfg.subOffset ?? 0);
+      document.getElementById('startPadInput').value = String(timingCfg.startPad ?? 0.06);
+      document.getElementById('endPadInput').value = String(timingCfg.endPad ?? 0.05);
+    }
+
+    async function snapSentencesToSilence() {
+      const track = playlists[currentListName]?.tracks[trackIdx];
+      if (!track?.file || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
+        vadStatus.textContent = '无可用音频/字幕';
+        return;
+      }
+      vadStatus.textContent = '分析中...';
+      try {
+        const arrBuf = await track.file.arrayBuffer();
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const ac = new Ctx();
+        const audioBuf = await ac.decodeAudioData(arrBuf);
+        const ch = audioBuf.getChannelData(0);
+        const sr = audioBuf.sampleRate;
+        const frame = Math.max(1, Math.floor(sr * 0.02));
+        const rmsAt = (sec) => {
+          const center = Math.floor(sec * sr);
+          const s = Math.max(0, center - frame);
+          const e = Math.min(ch.length, center + frame);
+          if (e <= s) return 1;
+          let sum = 0;
+          for (let i = s; i < e; i++) sum += ch[i] * ch[i];
+          return Math.sqrt(sum / (e - s));
+        };
+        const findValley = (sec, win = 0.35) => {
+          let bestT = sec, bestRms = Infinity;
+          for (let d = -win; d <= win; d += 0.02) {
+            const t = Math.max(0, Math.min(audioBuf.duration, sec + d));
+            const r = rmsAt(t);
+            if (r < bestRms) { bestRms = r; bestT = t; }
+          }
+          return bestT;
+        };
+        rawSentences = rawSentences.map((s) => {
+          const nStart = findValley(s.start, 0.3);
+          const nEnd = Math.max(nStart + 0.25, findValley(s.end, 0.35));
+          return { ...s, start: nStart, end: nEnd };
+        });
+        ac.close().catch(() => {});
+        vadSnapped = true;
+        vadStatus.textContent = '已静音吸附';
+        applyTimingToSentences();
+        persistAll();
+      } catch {
+        vadStatus.textContent = '解码失败';
+      }
+    }
+
     function openDB() {
       return new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-          }
+          if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -175,21 +266,13 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put({ id: 'meta', currentListName });
+        store.put({ id: 'meta', currentListName, timingCfg });
         for (const [name, pl] of Object.entries(playlists)) {
           store.put({
-            id: 'pl:' + name,
-            name,
-            lastTrackIdx: pl.lastTrackIdx || 0,
-            speed: pl.speed || 1,
+            id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || 1,
             tracks: (pl.tracks || []).map(t => ({
-              name: t.name,
-              relPath: t.relPath,
-              dir: t.dir,
-              stem: t.stem,
-              stemLower: t.stemLower,
-              normStem: t.normStem,
-              lastPos: t.lastPos || 0,
+              name: t.name, relPath: t.relPath, dir: t.dir, stem: t.stem,
+              stemLower: t.stemLower, normStem: t.normStem, lastPos: t.lastPos || 0,
               subtitleName: t.subtitleName || '',
               mediaBlob: t.file || t.mediaBlob || null,
               subtitleBlob: t.subtitleFile || t.subtitleBlob || null
@@ -203,9 +286,8 @@
       try {
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readonly');
-        const store = tx.objectStore(STORE_NAME);
         const all = await new Promise((resolve, reject) => {
-          const r = store.getAll();
+          const r = tx.objectStore(STORE_NAME).getAll();
           r.onsuccess = () => resolve(r.result || []);
           r.onerror = () => reject(r.error);
         });
@@ -213,19 +295,15 @@
         for (const item of all) {
           if (item.id === 'meta') {
             savedCurrent = item.currentListName || '';
-          } else if (item.id && item.id.startsWith('pl:')) {
+            if (item.timingCfg) timingCfg = { ...timingCfg, ...item.timingCfg };
+          } else if (item.id?.startsWith('pl:')) {
             playlists[item.name] = {
-              name: item.name,
-              lastTrackIdx: item.lastTrackIdx || 0,
-              speed: item.speed || 1,
-              tracks: (item.tracks || []).map(t => ({
-                ...t,
-                file: t.mediaBlob || null,
-                subtitleFile: t.subtitleBlob || null
-              }))
+              name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: item.speed || 1,
+              tracks: (item.tracks || []).map(t => ({ ...t, file: t.mediaBlob || null, subtitleFile: t.subtitleBlob || null }))
             };
           }
         }
+        syncTimingInputs();
         const names = Object.keys(playlists);
         if (names.length) {
           currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
@@ -234,9 +312,7 @@
           const pl = playlists[currentListName];
           setSpeed(pl.speed || 1, false);
           const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
-          if (pl.tracks[startIdx]?.file) {
-            playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0, false);
-          }
+          if (pl.tracks[startIdx]?.file) playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0, false);
         }
       } catch {}
     }
@@ -270,26 +346,33 @@
         || (subFiles.length === 1 ? subFiles[0] : null);
     }
 
-    dirInput.onchange = async (e) => {
-      const files = Array.from(e.target.files || []);
+    async function ingestFiles(fileList, mode = 'dir') {
+      const files = Array.from(fileList || []);
       if (!files.length) return;
 
       const grouped = new Map();
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
-        const folderName = parts.length > 1 ? parts[0] : '未命名文件夹';
+        let folderName = '未命名文件夹';
+        let dir = '';
+
+        if (mode === 'dir' && parts.length > 1) {
+          folderName = parts[0];
+          dir = parts.slice(1, -1).join('/');
+        } else {
+          folderName = `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
+          dir = '';
+        }
+
         if (!grouped.has(folderName)) grouped.set(folderName, []);
-        grouped.get(folderName).push(f);
+        grouped.get(folderName).push({ file: f, rel, dir });
       }
 
       let lastFolder = '';
-      for (const [folderName, fList] of grouped.entries()) {
+      for (const [folderName, entries] of grouped.entries()) {
         const mediaFiles = [], subFiles = [];
-        for (const f of fList) {
-          const rel = f.webkitRelativePath || f.name;
-          const parts = rel.split('/');
-          const dir = parts.slice(1, -1).join('/');
+        for (const { file: f, rel, dir } of entries) {
           const stem = stripExt(f.name);
           const item = { name: f.name, relPath: rel, dir, stem, stemLower: stem.toLowerCase(), normStem: normStem(f.name), file: f };
           if (MEDIA_EXT.test(f.name) || f.type.startsWith('audio/') || f.type.startsWith('video/')) mediaFiles.push(item);
@@ -300,21 +383,9 @@
         const prevPos = Object.fromEntries((prev?.tracks || []).map(t => [t.relPath || t.name, t.lastPos || 0]));
         const tracks = mediaFiles.map(m => {
           const sub = matchSubtitle(m, subFiles);
-          return {
-            ...m,
-            mediaBlob: m.file,
-            subtitleFile: sub ? sub.file : null,
-            subtitleBlob: sub ? sub.file : null,
-            subtitleName: sub ? sub.name : '',
-            lastPos: prevPos[m.relPath] || 0
-          };
+          return { ...m, mediaBlob: m.file, subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null, subtitleName: sub ? sub.name : '', lastPos: prevPos[m.relPath] || 0 };
         });
-        playlists[folderName] = {
-          name: folderName,
-          tracks,
-          lastTrackIdx: Math.min(prev?.lastTrackIdx || 0, Math.max(0, tracks.length - 1)),
-          speed: prev?.speed || 1
-        };
+        playlists[folderName] = { name: folderName, tracks, lastTrackIdx: Math.min(prev?.lastTrackIdx || 0, Math.max(0, tracks.length - 1)), speed: prev?.speed || 1 };
         lastFolder = folderName;
       }
 
@@ -324,14 +395,13 @@
         renderPlaylist();
         const pl = playlists[currentListName];
         setSpeed(pl.speed || 1, false);
-        if (pl.tracks.length) {
-          const startIdx = pl.lastTrackIdx || 0;
-          playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0);
-        }
+        if (pl.tracks.length) playTrack(pl.lastTrackIdx || 0, pl.tracks[pl.lastTrackIdx || 0]?.lastPos || 0);
       }
       await persistAll();
-      e.target.value = '';
-    };
+    }
+
+    dirInput.onchange = (e) => { ingestFiles(e.target.files, 'dir'); e.target.value = ''; };
+    filesInput.onchange = (e) => { ingestFiles(e.target.files, 'files'); e.target.value = ''; };
 
     function renderPlaylist() {
       const pl = playlists[currentListName];
@@ -363,7 +433,7 @@
           const start = Number(m[1]) * 60 + Number(m[2]) + Number((m[3] || '0').padEnd(3, '0')) / 1000;
           rows.push({ start, end: start + 4, text: m[4].trim() || '...' });
         }
-        for (let i = 0; i < rows.length - 1; i++) rows[i].end = Math.max(rows[i].start + 0.5, rows[i + 1].start);
+        for (let i = 0; i < rows.length - 1; i++) rows[i].end = Math.max(rows[i].start + 0.4, rows[i + 1].start - 0.08);
         return rows;
       }
       const blocks = text.replace(/^WEBVTT[^\n]*\n+/i, '').split(/\n\n+/);
@@ -388,17 +458,21 @@
     }
 
     function loadSubtitleFile(file, fallbackLabel, startPos = 0) {
+      vadSnapped = false;
+      vadStatus.textContent = '未吸附';
       if (!file) {
-        sentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
+        rawSentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
+        applyTimingToSentences();
         idx = 0; subOverlay.textContent = fallbackLabel || '无匹配字幕'; matchInfo.textContent = '字幕: 无';
-        renderList(); return;
+        return;
       }
       const rd = new FileReader();
       rd.onload = () => {
         const parsed = parseSubtitleText(rd.result);
         if (parsed.length) {
-          sentences = parsed;
-          const found = parsed.findIndex(s => startPos >= s.start && startPos < s.end);
+          rawSentences = parsed;
+          applyTimingToSentences();
+          const found = sentences.findIndex(s => startPos >= s.start && startPos < s.end);
           idx = found >= 0 ? found : 0;
           subOverlay.textContent = sentences[idx].text;
           matchInfo.textContent = `字幕: ${file.name || '已匹配'}`;
@@ -415,11 +489,7 @@
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
-      if (!item.file) {
-        subOverlay.textContent = '文件丢失，请重新选择该文件夹';
-        renderPlaylist();
-        return;
-      }
+      if (!item.file) { subOverlay.textContent = '文件丢失，请重新选择该文件夹'; renderPlaylist(); return; }
       if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
       const url = URL.createObjectURL(item.file);
       player._blobUrl = url;
@@ -429,9 +499,7 @@
       speedLabel.textContent = `倍速 ${player.playbackRate}x`;
       player.onloadedmetadata = () => {
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
-        if (autoPlay) {
-          player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
-        }
+        if (autoPlay) player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
       };
       loadSubtitleFile(item.subtitleFile, item.name, resumePos);
       renderPlaylist();
@@ -471,11 +539,35 @@
       player.currentTime = ((e.clientX - r.left) / r.width) * player.duration;
     };
 
-    player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); };
-    player.onpause = () => { playBtn.textContent = '▶'; saveProgressNow(); persistAll(); updateMediaSession(); };
+    let rafId = null;
+    function startPrecisionLoop() {
+      stopPrecisionLoop();
+      const tick = () => {
+        if (!player.paused && repeatSentence) {
+          const cs = sentences[idx];
+          if (cs && isFinite(cs.end) && cs.end < 9000) {
+            const rate = player.playbackRate || 1;
+            const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
+            const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
+            if (player.currentTime >= stopAt) {
+              player.currentTime = Math.max(0, cs.start - (timingCfg.startPad || 0));
+            }
+          }
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    }
+    function stopPrecisionLoop() {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    }
+
+    player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); startPrecisionLoop(); updateMediaSession(); };
+    player.onpause = () => { playBtn.textContent = '▶'; stopPrecisionLoop(); saveProgressNow(); persistAll(); updateMediaSession(); };
     player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
     player.onended = () => {
       playBtn.textContent = '▶';
+      stopPrecisionLoop();
       const pl = playlists[currentListName];
       if (pl && trackIdx + 1 < pl.tracks.length) playTrack(trackIdx + 1);
     };
@@ -505,8 +597,9 @@
       if (i < 0 || i >= sentences.length) return;
       idx = i;
       if (player.src && isFinite(sentences[i].start)) {
-        player.currentTime = Math.min(player.duration || sentences[i].start, sentences[i].start);
-        player.play().catch(() => {});
+        const target = Math.max(0, sentences[i].start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
+        player.currentTime = Math.min(player.duration || target, target);
+        if (player.paused) player.play().catch(() => {});
       }
       subOverlay.textContent = sentences[i].text;
       renderList(); updateMediaSession();
@@ -553,9 +646,9 @@
       timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
       drawWave();
       const cs = sentences[idx];
-      if (repeatSentence && cs && isFinite(cs.end) && cur >= cs.end) {
-        player.currentTime = cs.start;
-        return;
+      if (repeatSentence && cs && isFinite(cs.end) && cs.end < 9000) {
+        const stopAt = Math.max(cs.start + 0.15, cs.end - (timingCfg.endPad || 0));
+        if (cur >= stopAt) { player.currentTime = Math.max(0, cs.start - (timingCfg.startPad || 0)); return; }
       }
       const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
       if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
@@ -563,27 +656,41 @@
       if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
     };
 
+    // 针对遥控器固件连发特性：280ms 去重 + 560ms 多击窗口
+    let lastRawCode = '', lastRawTs = 0;
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
-      const norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
+      let norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
+      if (norm === 'ScrollUp') norm = 'MediaTrackPrevious';
+      if (norm === 'ScrollDown') norm = 'MediaTrackNext';
+
+      const now = Date.now();
+      if (norm === lastRawCode && (now - lastRawTs) < 280) {
+        lastRawTs = now;
+        return;
+      }
+      lastRawCode = norm;
+      lastRawTs = now;
+
       if (norm === lastCode && tapTimer) tapCount++;
       else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
+
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
         if (norm === 'MediaPlayPause') {
           if (tapCount >= 2) toggleRepeatSentence();
           else togglePlay();
-        } else if (norm === 'MediaTrackPrevious') {
+        } else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') {
           if (tapCount >= 3) setSpeed(1);
           else if (tapCount === 2) stepSpeed(-1);
           else prevSentence();
-        } else if (norm === 'MediaTrackNext') {
+        } else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') {
           if (tapCount >= 3) setSpeed(1);
           else if (tapCount === 2) stepSpeed(1);
           else nextSentence();
         }
         tapTimer = null; lastCode = ''; tapCount = 0;
-      }, 450);
+      }, 560);
     }
 
     function updateMediaSession() {
@@ -593,11 +700,7 @@
       const artist = `${currentListName || '本地'} · ${player.playbackRate}x${repeatSentence ? ' · 单句重复' : ''}`;
 
       if ('mediaSession' in navigator) {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title,
-          artist,
-          album: repeatSentence ? '单句重复中' : '一心复读机'
-        });
+        navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '一心复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
         const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
         safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
@@ -618,9 +721,7 @@
 
     window.addEventListener('yixin-media-key', (e) => {
       let detail = e?.detail;
-      if (typeof detail === 'string') {
-        try { detail = JSON.parse(detail); } catch {}
-      }
+      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch {} }
       const code = detail?.code || detail;
       if (code) dispatchMediaKey(String(code));
     });
@@ -638,6 +739,8 @@
       if (code === 'MediaPlayPause' || e.keyCode === 179) { e.preventDefault(); dispatchMediaKey('MediaPlayPause'); }
       else if (code === 'MediaTrackPrevious' || e.keyCode === 177) { e.preventDefault(); dispatchMediaKey('MediaTrackPrevious'); }
       else if (code === 'MediaTrackNext' || e.keyCode === 176) { e.preventDefault(); dispatchMediaKey('MediaTrackNext'); }
+      else if (code === 'PageUp' || code === 'ArrowUp') { e.preventDefault(); dispatchMediaKey('ScrollUp'); }
+      else if (code === 'PageDown' || code === 'ArrowDown') { e.preventDefault(); dispatchMediaKey('ScrollDown'); }
       else if (code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (code === 'ArrowLeft') prevSentence();
       else if (code === 'ArrowRight') nextSentence();
