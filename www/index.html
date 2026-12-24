@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>一心复读机</title>
+  <title>听力复读机</title>
   <style>
     :root {
       --bg: #f4f6f9; --surface: #ffffff; --text: #1e293b; --muted: #64748b;
@@ -58,7 +58,7 @@
 </head>
 <body>
   <header>
-    <div class="brand">🎧 一心复读机</div>
+    <div class="brand">🎧 听力复读机</div>
     <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory hidden />
       <input type="file" id="filesInput" multiple hidden />
@@ -91,12 +91,18 @@
         <button class="btn" onclick="nextSentence()">下句 ⏭</button>
       </div>
       <div class="row">
-        <div style="display:flex;gap:6px;align-items:center">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
           <button class="btn" id="repeatBtn" onclick="toggleRepeatSentence()">🔁 重复当前句</button>
+          <button class="btn" id="trackModeBtn" onclick="toggleTrackLoopMode()">🔁 顺序播放</button>
           <select id="speedSelect" onchange="setSpeed(parseFloat(this.value))">
-            <option value="0.5">0.5x</option><option value="0.75">0.75x</option>
-            <option value="1" selected>1.0x</option><option value="1.25">1.25x</option>
-            <option value="1.5">1.5x</option><option value="2">2.0x</option>
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="0.8">0.8x</option>
+            <option value="0.9">0.9x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
           </select>
         </div>
         <div style="display:flex;gap:6px">
@@ -110,12 +116,13 @@
         <label>偏移(s)<input type="number" id="subOffsetInput" step="0.05" value="0" onchange="updateTimingConfig()" /></label>
         <label>首垫(s)<input type="number" id="startPadInput" step="0.02" min="0" max="1" value="0.06" onchange="updateTimingConfig()" /></label>
         <label>尾垫(s)<input type="number" id="endPadInput" step="0.02" min="0" max="1" value="0.05" onchange="updateTimingConfig()" /></label>
-        <button class="btn" id="vadBtn" style="padding:4px 8px;font-size:11px" onclick="snapSentencesToSilence()">🎯 静音吸附</button>
-        <span id="vadStatus">未吸附</span>
+        <button class="btn btn-active" id="mergeBtn" style="padding:4px 8px;font-size:11px" onclick="toggleMergeSentences()">🧩 整句合并</button>
+        <button class="btn btn-active" id="vadBtn" style="padding:4px 8px;font-size:11px" onclick="toggleAutoVad()">🎯 静音吸附</button>
+        <span id="vadStatus">默认开启</span>
       </div>
 
       <div class="hint">
-        遥控器映射（防抖 280ms / 窗口 560ms）：播放键单按播放暂停、双击切换单句循环；上一首/下一首单按切句、双击降/加速、三击回 1.0x。
+        遥控器映射（防抖 280ms / 窗口 560ms）：播放键单按播放暂停、双击单句循环、4击切换整句合并与静音吸附；上一首/下一首单按切句、双击降/加速、三击回 1.0x。
       </div>
     </div>
 
@@ -124,6 +131,7 @@
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <strong>📂 文件夹列表</strong>
           <select id="listSelect" onchange="switchPlaylist(this.value)"></select>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="renameCurrentPlaylist()">✏️ 重命名</button>
           <span id="plSummary" style="color:var(--muted);font-size:12px">0 个媒体</span>
         </div>
         <div style="display:flex;gap:6px">
@@ -153,17 +161,25 @@
     const speedLabel = document.getElementById('speedLabel');
     const plSummary = document.getElementById('plSummary');
     const vadStatus = document.getElementById('vadStatus');
+    const trackModeBtn = document.getElementById('trackModeBtn');
+    const mergeBtn = document.getElementById('mergeBtn');
+    const vadBtn = document.getElementById('vadBtn');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
-    const speedSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
+    const speedSteps = [0.5, 0.75, 0.8, 0.9, 1, 1.25, 1.5, 2];
 
     let playlists = {};
     let currentListName = '';
     let trackIdx = -1;
     let rawSentences = [{ start: 0, end: 9999, text: '导入文件夹或文件后自动匹配字幕' }];
+    let unmergedRawSentences = rawSentences.slice();
     let sentences = rawSentences.slice();
     let idx = 0, repeatSentence = false, masked = false;
+    let trackLoopMode = 'sequential'; // 'sequential' | 'single'
+    let mergeSentencesMode = true;
+    let autoVadEnabled = true;
+    let vadSnappedForTrack = false;
     let seekLockUntil = 0;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
@@ -175,9 +191,54 @@
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
-    function applyTimingToSentences() {
+    function syncTrackModeUI() {
+      const isSingle = trackLoopMode === 'single';
+      trackModeBtn.textContent = isSingle ? '🔂 单篇循环' : '🔁 顺序播放';
+      trackModeBtn.classList.toggle('btn-active', isSingle);
+    }
+
+    function toggleTrackLoopMode() {
+      trackLoopMode = trackLoopMode === 'sequential' ? 'single' : 'sequential';
+      syncTrackModeUI();
+      persistAll();
+      updateMediaSession();
+    }
+
+    function syncMergeAndVadUI() {
+      mergeBtn.classList.toggle('btn-active', mergeSentencesMode);
+      vadBtn.classList.toggle('btn-active', autoVadEnabled);
+      if (!autoVadEnabled) vadStatus.textContent = '已关闭';
+      else if (!vadSnappedForTrack) vadStatus.textContent = '默认开启';
+    }
+
+    function mergeToWholeSentences(rows) {
+      if (!mergeSentencesMode || !Array.isArray(rows) || rows.length <= 1) return rows;
+      const merged = [];
+      let buf = null, count = 0;
+      const endPunct = /[.?!…。！？…]["'”’)\]]*$/;
+      const abbr = /\b(Mr|Mrs|Ms|Dr|Prof|St)\.$/.source;
+      const abbrRe = new RegExp(abbr, 'i');
+      const flush = () => { if (buf) { merged.push(buf); buf = null; count = 0; } };
+      for (const r of rows) {
+        const t = String(r.text || '').trim();
+        if (!buf) { buf = { start: r.start, end: r.end, text: t }; count = 1; }
+        else if (count >= 5 || (r.end - buf.start) > 14) {
+          flush(); buf = { start: r.start, end: r.end, text: t }; count = 1;
+        } else {
+          buf.end = Math.max(buf.end, r.end);
+          buf.text = `${buf.text} ${t}`.replace(/\s+/g, ' ').trim();
+          count++;
+        }
+        if (endPunct.test(t) && !abbrRe.test(t)) flush();
+      }
+      flush();
+      return merged;
+    }
+
+    function rebuildSentencesFromRaw() {
+      const base = mergeToWholeSentences(rawSentences);
       const off = timingCfg.subOffset || 0;
-      sentences = rawSentences.map((s, i) => {
+      sentences = base.map((s, i) => {
         if (!isFinite(s.end) || s.end > 9000) return { ...s };
         const start = Math.max(0, s.start + off);
         const end = Math.max(start + 0.2, s.end + off);
@@ -192,7 +253,7 @@
       timingCfg.subOffset = parseFloat(document.getElementById('subOffsetInput').value) || 0;
       timingCfg.startPad = Math.max(0, parseFloat(document.getElementById('startPadInput').value) || 0);
       timingCfg.endPad = Math.max(0, parseFloat(document.getElementById('endPadInput').value) || 0);
-      applyTimingToSentences();
+      rebuildSentencesFromRaw();
       persistAll();
     }
 
@@ -202,13 +263,13 @@
       document.getElementById('endPadInput').value = String(timingCfg.endPad ?? 0.05);
     }
 
-    async function snapSentencesToSilence() {
+    async function snapSentencesToSilence(silent = false) {
       const track = playlists[currentListName]?.tracks[trackIdx];
       if (!track?.file || !rawSentences.length || !isFinite(rawSentences[0].end) || rawSentences[0].end > 9000) {
-        vadStatus.textContent = '无可用音频/字幕';
+        if (!silent) vadStatus.textContent = '无可用音频/字幕';
         return;
       }
-      vadStatus.textContent = '分析中...';
+      vadStatus.textContent = '吸附中...';
       try {
         const arrBuf = await track.file.arrayBuffer();
         const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -241,12 +302,54 @@
           return { ...s, start: nStart, end: nEnd };
         });
         ac.close().catch(() => {});
+        vadSnappedForTrack = true;
         vadStatus.textContent = '已静音吸附';
-        applyTimingToSentences();
+        rebuildSentencesFromRaw();
         persistAll();
       } catch {
         vadStatus.textContent = '解码失败';
       }
+    }
+
+    function toggleMergeSentences() {
+      const curTime = player.currentTime || 0;
+      mergeSentencesMode = !mergeSentencesMode;
+      rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
+      rebuildSentencesFromRaw();
+      if (autoVadEnabled) snapSentencesToSilence(true);
+      const found = sentences.findIndex(s => curTime >= s.start && curTime < s.end);
+      idx = found >= 0 ? found : 0;
+      renderList();
+      if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
+      persistAll();
+    }
+
+    function toggleAutoVad() {
+      autoVadEnabled = !autoVadEnabled;
+      syncMergeAndVadUI();
+      if (autoVadEnabled) {
+        snapSentencesToSilence(true);
+      } else {
+        rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+        vadSnappedForTrack = false;
+        rebuildSentencesFromRaw();
+        persistAll();
+      }
+    }
+
+    function toggleAutoFeaturesByRemote() {
+      const nextState = !(mergeSentencesMode && autoVadEnabled);
+      mergeSentencesMode = nextState;
+      autoVadEnabled = nextState;
+      rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
+      rebuildSentencesFromRaw();
+      if (autoVadEnabled) snapSentencesToSilence(true);
+      vadStatus.textContent = nextState ? '已开启(4击)' : '已关闭(4击)';
+      persistAll();
     }
 
     function openDB() {
@@ -266,7 +369,7 @@
         const db = await openDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put({ id: 'meta', currentListName, timingCfg });
+        store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled });
         for (const [name, pl] of Object.entries(playlists)) {
           store.put({
             id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || 1,
@@ -296,6 +399,9 @@
           if (item.id === 'meta') {
             savedCurrent = item.currentListName || '';
             if (item.timingCfg) timingCfg = { ...timingCfg, ...item.timingCfg };
+            if (item.trackLoopMode) trackLoopMode = item.trackLoopMode;
+            if (typeof item.mergeSentencesMode === 'boolean') mergeSentencesMode = item.mergeSentencesMode;
+            if (typeof item.autoVadEnabled === 'boolean') autoVadEnabled = item.autoVadEnabled;
           } else if (item.id?.startsWith('pl:')) {
             playlists[item.name] = {
               name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: item.speed || 1,
@@ -304,6 +410,8 @@
           }
         }
         syncTimingInputs();
+        syncTrackModeUI();
+        syncMergeAndVadUI();
         const names = Object.keys(playlists);
         if (names.length) {
           currentListName = playlists[savedCurrent] ? savedCurrent : names[0];
@@ -322,6 +430,27 @@
       listSelect.innerHTML = names.length
         ? names.map(n => `<option value="${escapeHtml(n)}" ${n === currentListName ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')
         : '<option value="">暂无文件夹列表</option>';
+    }
+
+    async function renameCurrentPlaylist() {
+      if (!currentListName || !playlists[currentListName]) return;
+      const nextName = (prompt('输入新的列表名称：', currentListName) || '').trim();
+      if (!nextName || nextName === currentListName) return;
+      if (playlists[nextName]) { alert('已存在同名列表'); return; }
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete('pl:' + currentListName);
+      } catch {}
+      const pl = playlists[currentListName];
+      delete playlists[currentListName];
+      pl.name = nextName;
+      playlists[nextName] = pl;
+      currentListName = nextName;
+      refreshListSelect();
+      renderPlaylist();
+      await persistAll();
+      updateMediaSession();
     }
 
     function switchPlaylist(name) {
@@ -354,12 +483,8 @@
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
         let folderName = '未命名文件夹', dir = '';
-        if (mode === 'dir' && parts.length > 1) {
-          folderName = parts[0];
-          dir = parts.slice(1, -1).join('/');
-        } else {
-          folderName = `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
-        }
+        if (mode === 'dir' && parts.length > 1) { folderName = parts[0]; dir = parts.slice(1, -1).join('/'); }
+        else folderName = `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
         if (!grouped.has(folderName)) grouped.set(folderName, []);
         grouped.get(folderName).push({ file: f, rel, dir });
       }
@@ -455,10 +580,12 @@
     }
 
     function loadSubtitleFile(file, fallbackLabel, startPos = 0) {
-      vadStatus.textContent = '未吸附';
+      vadSnappedForTrack = false;
+      syncMergeAndVadUI();
       if (!file) {
-        rawSentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
-        applyTimingToSentences();
+        unmergedRawSentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
+        rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+        rebuildSentencesFromRaw();
         idx = 0; subOverlay.textContent = fallbackLabel || '无匹配字幕'; matchInfo.textContent = '字幕: 无';
         return;
       }
@@ -466,13 +593,15 @@
       rd.onload = () => {
         const parsed = parseSubtitleText(rd.result);
         if (parsed.length) {
-          rawSentences = parsed;
-          applyTimingToSentences();
+          unmergedRawSentences = parsed.map(x => ({ ...x }));
+          rawSentences = unmergedRawSentences.map(x => ({ ...x }));
+          rebuildSentencesFromRaw();
           const found = sentences.findIndex(s => startPos >= s.start && startPos < s.end);
           idx = found >= 0 ? found : 0;
           subOverlay.textContent = sentences[idx].text;
           matchInfo.textContent = `字幕: ${file.name || '已匹配'}`;
           renderList();
+          if (autoVadEnabled) snapSentencesToSilence(true);
         } else loadSubtitleFile(null, '字幕为空');
       };
       rd.readAsText(file, 'utf-8');
@@ -558,18 +687,24 @@
       };
       rafId = requestAnimationFrame(tick);
     }
-    function stopPrecisionLoop() {
-      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-    }
+    function stopPrecisionLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } }
 
     player.onplay = () => { playBtn.textContent = '⏸'; ensureKeepAlive(); startPrecisionLoop(); updateMediaSession(); };
     player.onpause = () => { playBtn.textContent = '▶'; stopPrecisionLoop(); saveProgressNow(); persistAll(); updateMediaSession(); };
     player.onstalled = player.onsuspend = () => { ensureKeepAlive(); updateMediaSession(); };
     player.onended = () => {
-      playBtn.textContent = '▶';
       stopPrecisionLoop();
       const pl = playlists[currentListName];
-      if (pl && trackIdx + 1 < pl.tracks.length) playTrack(trackIdx + 1);
+      if (!pl || !pl.tracks.length) { playBtn.textContent = '▶'; return; }
+      if (trackLoopMode === 'single') {
+        playTrack(trackIdx, 0, true);
+        return;
+      }
+      if (trackIdx + 1 < pl.tracks.length) {
+        playTrack(trackIdx + 1, 0, true);
+      } else {
+        playBtn.textContent = '▶';
+      }
     };
 
     function togglePlay() {
@@ -589,7 +724,7 @@
     function stepSpeed(delta) {
       const cur = Number(speedSelect.value) || 1;
       const curIdx = speedSteps.indexOf(cur);
-      const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 2 : curIdx) + delta));
+      const nextIdx = Math.max(0, Math.min(speedSteps.length - 1, (curIdx === -1 ? 4 : curIdx) + delta));
       setSpeed(speedSteps[nextIdx]);
     }
 
@@ -703,9 +838,19 @@
       else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
-        if (norm === 'MediaPlayPause') { if (tapCount >= 2) toggleRepeatSentence(); else togglePlay(); }
-        else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') { if (tapCount >= 3) setSpeed(1); else if (tapCount === 2) stepSpeed(-1); else prevSentence(); }
-        else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') { if (tapCount >= 3) setSpeed(1); else if (tapCount === 2) stepSpeed(1); else nextSentence(); }
+        if (norm === 'MediaPlayPause') {
+          if (tapCount >= 4) toggleAutoFeaturesByRemote();
+          else if (tapCount >= 2) toggleRepeatSentence();
+          else togglePlay();
+        } else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') {
+          if (tapCount >= 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(-1);
+          else prevSentence();
+        } else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') {
+          if (tapCount >= 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(1);
+          else nextSentence();
+        }
         tapTimer = null; lastCode = ''; tapCount = 0;
       }, 560);
     }
@@ -713,10 +858,11 @@
     function updateMediaSession() {
       const curTrack = playlists[currentListName]?.tracks[trackIdx];
       const s = sentences[idx];
-      const title = s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '一心复读机');
-      const artist = `${currentListName || '本地'} · ${player.playbackRate}x${repeatSentence ? ' · 单句重复' : ''}`;
+      const title = s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '听力复读机');
+      const modeText = trackLoopMode === 'single' ? ' · 单篇循环' : '';
+      const artist = `${currentListName || '本地'} · ${player.playbackRate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
       if ('mediaSession' in navigator) {
-        navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '一心复读机' });
+        navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
         const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
         safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
@@ -758,6 +904,8 @@
     });
 
     loadSavedPlaylists().then(() => {
+      syncTrackModeUI();
+      syncMergeAndVadUI();
       refreshListSelect();
       renderList();
       drawWave();
