@@ -164,14 +164,14 @@
     let rawSentences = [{ start: 0, end: 9999, text: '导入文件夹或文件后自动匹配字幕' }];
     let sentences = rawSentences.slice();
     let idx = 0, repeatSentence = false, masked = false;
+    let seekLockUntil = 0;
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
-    let vadSnapped = false;
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
 
     const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     const stripExt = (name) => name.replace(/\.[^.]+$/, '');
     const normStem = (name) => stripExt(name).toLowerCase().replace(/[\s._-]+/g, '');
-    const escapeHtml = (s) => s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
@@ -183,6 +183,7 @@
         const end = Math.max(start + 0.2, s.end + off);
         return { ...s, start, end, _idx: i };
       });
+      if (idx >= sentences.length) idx = 0;
       renderList();
       if (sentences[idx]) subOverlay.textContent = sentences[idx].text;
     }
@@ -240,7 +241,6 @@
           return { ...s, start: nStart, end: nEnd };
         });
         ac.close().catch(() => {});
-        vadSnapped = true;
         vadStatus.textContent = '已静音吸附';
         applyTimingToSentences();
         persistAll();
@@ -349,26 +349,20 @@
     async function ingestFiles(fileList, mode = 'dir') {
       const files = Array.from(fileList || []);
       if (!files.length) return;
-
       const grouped = new Map();
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
-        let folderName = '未命名文件夹';
-        let dir = '';
-
+        let folderName = '未命名文件夹', dir = '';
         if (mode === 'dir' && parts.length > 1) {
           folderName = parts[0];
           dir = parts.slice(1, -1).join('/');
         } else {
           folderName = `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
-          dir = '';
         }
-
         if (!grouped.has(folderName)) grouped.set(folderName, []);
         grouped.get(folderName).push({ file: f, rel, dir });
       }
-
       let lastFolder = '';
       for (const [folderName, entries] of grouped.entries()) {
         const mediaFiles = [], subFiles = [];
@@ -388,7 +382,6 @@
         playlists[folderName] = { name: folderName, tracks, lastTrackIdx: Math.min(prev?.lastTrackIdx || 0, Math.max(0, tracks.length - 1)), speed: prev?.speed || 1 };
         lastFolder = folderName;
       }
-
       if (lastFolder) {
         currentListName = lastFolder;
         refreshListSelect();
@@ -423,7 +416,7 @@
     }
 
     function parseSubtitleText(raw) {
-      const text = raw.replace(/\r/g, '').trim();
+      const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
       if (!text) return [];
       if (/^\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/m.test(text)) {
         const rows = [];
@@ -436,10 +429,12 @@
         for (let i = 0; i < rows.length - 1; i++) rows[i].end = Math.max(rows[i].start + 0.4, rows[i + 1].start - 0.08);
         return rows;
       }
-      const blocks = text.replace(/^WEBVTT[^\n]*\n+/i, '').split(/\n\n+/);
+      const cleaned = text.replace(/^WEBVTT[^\n]*\n+/i, '');
+      const blocks = cleaned.split(/\n\s*\n+/);
       const res = [];
       const t2s = (t) => {
-        const [hms, ms] = String(t).trim().split(/\s+/)[0].replace('.', ',').split(',');
+        const clean = String(t || '').trim().split(/\s+/)[0].replace('.', ',');
+        const [hms, ms] = clean.split(',');
         const segs = hms.split(':').map(Number);
         let h = 0, m = 0, s = 0;
         if (segs.length === 3) [h, m, s] = segs;
@@ -448,17 +443,18 @@
       };
       for (const b of blocks) {
         const ls = b.split('\n').map(x => x.trim()).filter(Boolean);
-        const tl = ls.find(l => l.includes('-->'));
-        if (!tl) continue;
-        const [a, bStr] = tl.split('-->');
-        const body = ls.slice(ls.indexOf(tl) + 1).join(' ');
-        if (body) res.push({ start: t2s(a), end: t2s(bStr), text: body });
+        const tlIdx = ls.findIndex(l => l.includes('-->'));
+        if (tlIdx === -1) continue;
+        const parts = ls[tlIdx].split('-->');
+        if (parts.length < 2) continue;
+        const start = t2s(parts[0]), end = t2s(parts[1]);
+        const body = ls.slice(tlIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
+        if (body && isFinite(start) && isFinite(end) && end > start) res.push({ start, end, text: body });
       }
       return res;
     }
 
     function loadSubtitleFile(file, fallbackLabel, startPos = 0) {
-      vadSnapped = false;
       vadStatus.textContent = '未吸附';
       if (!file) {
         rawSentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
@@ -497,6 +493,7 @@
       player.playbackRate = pl.speed || 1;
       speedSelect.value = String(player.playbackRate);
       speedLabel.textContent = `倍速 ${player.playbackRate}x`;
+      seekLockUntil = Date.now() + 400;
       player.onloadedmetadata = () => {
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
         if (autoPlay) player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
@@ -545,12 +542,15 @@
       const tick = () => {
         if (!player.paused && repeatSentence) {
           const cs = sentences[idx];
-          if (cs && isFinite(cs.end) && cs.end < 9000) {
+          const cur = player.currentTime || 0;
+          if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
             const rate = player.playbackRate || 1;
             const endPad = (timingCfg.endPad || 0) * Math.max(1, rate);
             const stopAt = Math.max(cs.start + 0.15, cs.end - endPad);
-            if (player.currentTime >= stopAt) {
-              player.currentTime = Math.max(0, cs.start - (timingCfg.startPad || 0));
+            const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+            if (cur >= stopAt || cur < restartAt - 0.25) {
+              seekLockUntil = Date.now() + 240;
+              player.currentTime = restartAt;
             }
           }
         }
@@ -593,15 +593,31 @@
       setSpeed(speedSteps[nextIdx]);
     }
 
+    function findSentenceIndexByTime(t) {
+      if (!Array.isArray(sentences) || !sentences.length) return 0;
+      const pad = timingCfg.startPad || 0;
+      const hit = sentences.findIndex(s => t >= Math.max(0, s.start - pad) && t < s.end);
+      if (hit !== -1) return hit;
+      let best = 0;
+      for (let i = 0; i < sentences.length; i++) {
+        if (sentences[i].start <= t) best = i;
+        else break;
+      }
+      return best;
+    }
+
     function jump(i) {
-      if (i < 0 || i >= sentences.length) return;
+      if (!Array.isArray(sentences) || i < 0 || i >= sentences.length) return;
       idx = i;
-      if (player.src && isFinite(sentences[i].start)) {
-        const target = Math.max(0, sentences[i].start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
-        player.currentTime = Math.min(player.duration || target, target);
+      seekLockUntil = Date.now() + 280;
+      const s = sentences[idx];
+      if (player.src && s && isFinite(s.start)) {
+        const target = Math.max(0, s.start - (repeatSentence ? (timingCfg.startPad || 0) : 0));
+        const dur = isFinite(player.duration) && player.duration > 0 ? player.duration : Infinity;
+        player.currentTime = Math.min(dur, target);
         if (player.paused) player.play().catch(() => {});
       }
-      subOverlay.textContent = sentences[i].text;
+      if (s) subOverlay.textContent = s.text;
       renderList(); updateMediaSession();
     }
 
@@ -611,8 +627,19 @@
     function toggleRepeatSentence() {
       repeatSentence = !repeatSentence;
       repeatBtn.classList.toggle('btn-active', repeatSentence);
-      if (repeatSentence) jump(idx);
-      else updateMediaSession();
+      if (repeatSentence && Array.isArray(sentences) && sentences.length) {
+        const cur = player.currentTime || 0;
+        idx = findSentenceIndexByTime(cur);
+        seekLockUntil = Date.now() + 300;
+        const cs = sentences[idx];
+        const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+        if (player.src && isFinite(cs.start) && cs.end < 9000 && (cur < restartAt - 0.3 || cur > cs.end + 0.3)) {
+          player.currentTime = restartAt;
+        }
+        subOverlay.textContent = cs.text;
+        renderList();
+      }
+      updateMediaSession();
     }
 
     const toggleBlind = () => { blindOverlay.classList.toggle('show'); blindBtn.classList.toggle('btn-active'); };
@@ -642,53 +669,43 @@
 
     let lastSaveTs = 0;
     player.ontimeupdate = () => {
-      const cur = player.currentTime;
+      const cur = player.currentTime || 0;
       timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
       drawWave();
-      const cs = sentences[idx];
-      if (repeatSentence && cs && isFinite(cs.end) && cs.end < 9000) {
-        const stopAt = Math.max(cs.start + 0.15, cs.end - (timingCfg.endPad || 0));
-        if (cur >= stopAt) { player.currentTime = Math.max(0, cs.start - (timingCfg.startPad || 0)); return; }
+      if (repeatSentence) {
+        const cs = sentences[idx];
+        if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
+          const stopAt = Math.max(cs.start + 0.15, cs.end - (timingCfg.endPad || 0));
+          const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+          if (cur >= stopAt || cur < restartAt - 0.25) {
+            seekLockUntil = Date.now() + 240;
+            player.currentTime = restartAt;
+          }
+        }
+      } else {
+        const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
+        if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
       }
-      const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
-      if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
       const now = Date.now();
       if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
     };
 
-    // 针对遥控器固件连发特性：280ms 去重 + 560ms 多击窗口
     let lastRawCode = '', lastRawTs = 0;
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
       let norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
       if (norm === 'ScrollUp') norm = 'MediaTrackPrevious';
       if (norm === 'ScrollDown') norm = 'MediaTrackNext';
-
       const now = Date.now();
-      if (norm === lastRawCode && (now - lastRawTs) < 280) {
-        lastRawTs = now;
-        return;
-      }
-      lastRawCode = norm;
-      lastRawTs = now;
-
+      if (norm === lastRawCode && (now - lastRawTs) < 280) { lastRawTs = now; return; }
+      lastRawCode = norm; lastRawTs = now;
       if (norm === lastCode && tapTimer) tapCount++;
       else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
-
       clearTimeout(tapTimer);
       tapTimer = setTimeout(() => {
-        if (norm === 'MediaPlayPause') {
-          if (tapCount >= 2) toggleRepeatSentence();
-          else togglePlay();
-        } else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') {
-          if (tapCount >= 3) setSpeed(1);
-          else if (tapCount === 2) stepSpeed(-1);
-          else prevSentence();
-        } else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') {
-          if (tapCount >= 3) setSpeed(1);
-          else if (tapCount === 2) stepSpeed(1);
-          else nextSentence();
-        }
+        if (norm === 'MediaPlayPause') { if (tapCount >= 2) toggleRepeatSentence(); else togglePlay(); }
+        else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') { if (tapCount >= 3) setSpeed(1); else if (tapCount === 2) stepSpeed(-1); else prevSentence(); }
+        else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') { if (tapCount >= 3) setSpeed(1); else if (tapCount === 2) stepSpeed(1); else nextSentence(); }
         tapTimer = null; lastCode = ''; tapCount = 0;
       }, 560);
     }
@@ -698,7 +715,6 @@
       const s = sentences[idx];
       const title = s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '一心复读机');
       const artist = `${currentListName || '本地'} · ${player.playbackRate}x${repeatSentence ? ' · 单句重复' : ''}`;
-
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '一心复读机' });
         navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
@@ -711,12 +727,7 @@
         safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
         safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
       }
-
-      try {
-        if (window.AndroidBridge?.setPlaybackState) {
-          window.AndroidBridge.setPlaybackState(!player.paused, title, artist);
-        }
-      } catch {}
+      try { if (window.AndroidBridge?.setPlaybackState) window.AndroidBridge.setPlaybackState(!player.paused, title, artist); } catch {}
     }
 
     window.addEventListener('yixin-media-key', (e) => {
