@@ -1,6 +1,6 @@
 {
   "appId": "com.local.yixin",
-  "appName": "一心复读机",
+  "appName": "听力复读机",
   "webDir": "www",
   "server": {
     "androidScheme": "https"
