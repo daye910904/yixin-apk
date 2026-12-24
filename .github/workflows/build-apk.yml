@@ -77,7 +77,7 @@ jobs:
               public static final String ACTION_STOP = "com.local.yixin.action.STOP";
 
               private MediaSessionCompat mediaSession;
-              private String currentTitle = "一心复读机";
+              private String currentTitle ="听力复读机";
               private String currentText = "后台保活中";
               private boolean isPlaying = false;
 
@@ -194,7 +194,7 @@ jobs:
 
                   return new NotificationCompat.Builder(this, CHANNEL_ID)
                           .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle("一心复读机")
+                          .setContentTitle("听力复读机")
                           .setContentText("后台播放保活中")
                           .setContentIntent(contentPi)
                           .setOngoing(true)
@@ -207,7 +207,7 @@ jobs:
               private void createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
-                              CHANNEL_ID, "一心复读机后台保活", NotificationManager.IMPORTANCE_MIN);
+                              CHANNEL_ID, "听力复读机后台保活", NotificationManager.IMPORTANCE_MIN);
                       ch.setShowBadge(false);
                       ch.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
                       NotificationManager nm = getSystemService(NotificationManager.class);
@@ -330,7 +330,7 @@ jobs:
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
                   }
-                  startPlaybackService("一心复读机", "后台保活中", false);
+                  startPlaybackService("听力复读机", "后台保活中", false);
                   flushPendingKeys();
               }
 
