@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -250,6 +250,10 @@ jobs:
           import com.getcapacitor.PluginMethod;
           import com.getcapacitor.annotation.ActivityCallback;
           import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.Arrays;
           import java.util.Comparator;
@@ -359,6 +363,43 @@ jobs:
                   ret.put("folderName", root.getName() != null ? root.getName() : "");
                   ret.put("items", arr);
                   call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void preparePlayableUri(PluginCall call) {
+                  String uriStr = call.getString("uri");
+                  String name = call.getString("name", "media.bin");
+                  if (uriStr == null || uriStr.isEmpty()) {
+                      call.reject("NO_URI");
+                      return;
+                  }
+                  try {
+                      Uri srcUri = Uri.parse(uriStr);
+                      File cacheDir = new File(getContext().getCacheDir(), "yixin_media");
+                      if (!cacheDir.exists()) cacheDir.mkdirs();
+                      String safeName = Math.abs(uriStr.hashCode()) + "_" + name.replaceAll("[^a-zA-Z0-9._-]", "_");
+                      File outFile = new File(cacheDir, safeName);
+                      if (!outFile.exists() || outFile.length() == 0) {
+                          try (InputStream in = getContext().getContentResolver().openInputStream(srcUri);
+                               OutputStream out = new FileOutputStream(outFile)) {
+                              if (in == null) {
+                                  call.reject("OPEN_FAILED");
+                                  return;
+                              }
+                              byte[] buf = new byte[65536];
+                              int n;
+                              while ((n = in.read(buf)) != -1) {
+                                  out.write(buf, 0, n);
+                              }
+                              out.flush();
+                          }
+                      }
+                      JSObject ret = new JSObject();
+                      ret.put("fileUrl", Uri.fromFile(outFile).toString());
+                      call.resolve(ret);
+                  } catch (Exception e) {
+                      call.reject("COPY_FAILED: " + e.getMessage());
+                  }
               }
 
               private void collectFiles(DocumentFile dir, String relDir, List<ScannedFile> out) {
