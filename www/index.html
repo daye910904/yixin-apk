@@ -38,7 +38,7 @@
     .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
     .play-btn { width: 48px; height: 48px; border-radius: 50%; border: none; background: var(--primary); color: #fff; font-size: 18px; display: grid; place-items: center; cursor: pointer; }
     select, input[type="number"] { padding: 5px 7px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12px; }
-    select { max-width: 200px; }
+    select { max-width: 220px; }
     input[type="number"] { width: 68px; }
     .tune-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg); font-size: 11px; color: var(--muted); }
     .tune-bar label { display: inline-flex; align-items: center; gap: 4px; }
@@ -69,7 +69,7 @@
     <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
       <input type="file" id="filesInput" multiple hidden />
-      <button class="btn btn-primary" onclick="dirInput.click()">📁 选文件夹</button>
+      <button class="btn btn-primary" onclick="pickFolderNativeOrFallback()">📁 选文件夹</button>
       <button class="btn" onclick="filesInput.click()">📄 选文件</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
@@ -176,7 +176,7 @@
     const toastEl = document.getElementById('toastEl');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
-    const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
+    const SUB_EXT = /\.(srt|lrc|vtt|txt|ass)$/i;
     const speedSteps = [0.5, 0.75, 0.8, 0.9, 1, 1.25, 1.5, 2];
 
     let playlists = {};
@@ -209,9 +209,25 @@
       toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
     }
 
+    function makeUniquePlaylistName(baseName) {
+      const clean = (baseName || '未命名文件夹').trim() || '未命名文件夹';
+      if (!playlists[clean]) return clean;
+      let i = 2;
+      while (playlists[`${clean} (${i})`]) i += 1;
+      return `${clean} (${i})`;
+    }
+
     function currentTrackHasSubtitle() {
       const t = playlists[currentListName]?.tracks?.[trackIdx];
-      return Boolean(t && (t.subtitleFile || t.subtitleBlob));
+      return Boolean(t && (t.subtitleFile || t.subtitleBlob || t.nativeHasSubtitle));
+    }
+
+    function convertUriForWebView(uri) {
+      if (!uri) return '';
+      if (window.Capacitor?.convertFileSrc && uri.startsWith('file://')) {
+        return window.Capacitor.convertFileSrc(uri);
+      }
+      return uri;
     }
 
     function syncTrackModeUI() {
@@ -402,10 +418,12 @@
         store.put({ id: 'meta', currentListName, timingCfg, trackLoopMode, mergeSentencesMode, autoVadEnabled });
         for (const [name, pl] of Object.entries(playlists)) {
           store.put({
-            id: 'pl:' + name, name, lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || 1,
+            id: 'pl:' + name, name, treeUri: pl.treeUri || '',
+            lastTrackIdx: pl.lastTrackIdx || 0, speed: pl.speed || 1,
             tracks: (pl.tracks || []).map(t => ({
               name: t.name, relPath: t.relPath, dir: t.dir, stem: t.stem,
               stemLower: t.stemLower, normStem: t.normStem, lastPos: t.lastPos || 0,
+              uri: t.uri || '', nativeHasSubtitle: Boolean(t.nativeHasSubtitle),
               subtitleName: t.subtitleName || '',
               mediaBlob: t.file || t.mediaBlob || null,
               subtitleBlob: t.subtitleFile || t.subtitleBlob || null
@@ -434,7 +452,8 @@
             if (typeof item.autoVadEnabled === 'boolean') autoVadEnabled = item.autoVadEnabled;
           } else if (item.id?.startsWith('pl:')) {
             playlists[item.name] = {
-              name: item.name, lastTrackIdx: item.lastTrackIdx || 0, speed: item.speed || 1,
+              name: item.name, treeUri: item.treeUri || '',
+              lastTrackIdx: item.lastTrackIdx || 0, speed: item.speed || 1,
               tracks: (item.tracks || []).map(t => ({ ...t, file: t.mediaBlob || null, subtitleFile: t.subtitleBlob || null }))
             };
           }
@@ -450,7 +469,8 @@
           const pl = playlists[currentListName];
           setSpeed(pl.speed || 1, false);
           const startIdx = Math.min(Math.max(0, pl.lastTrackIdx || 0), pl.tracks.length - 1);
-          if (pl.tracks[startIdx]?.file) playTrack(startIdx, pl.tracks[startIdx]?.lastPos || 0, false);
+          const t = pl.tracks[startIdx];
+          if (t && (t.file || t.uri)) playTrack(startIdx, t?.lastPos || 0, false);
         }
       } catch {}
     }
@@ -479,7 +499,6 @@
       updateMediaSession();
     }
 
-    // [功能1] 删除文件夹播放列表中的单条曲目（含当前播放项边界处理）
     async function deleteTrackFromPlaylist(index, ev) {
       if (ev) ev.stopPropagation();
       const pl = playlists[currentListName];
@@ -522,7 +541,6 @@
       showToast(`已删除：${removed.name}`);
     }
 
-    // [功能1扩展] 删除整个文件夹列表
     async function deleteCurrentPlaylist() {
       if (!currentListName || !playlists[currentListName]) return;
       if (!confirm(`确定删除列表「${currentListName}」？`)) return;
@@ -566,6 +584,88 @@
       persistAll();
     }
 
+    async function pickFolderNativeOrFallback() {
+      const nativeScanner = window.Capacitor?.Plugins?.FolderScanner;
+      if (nativeScanner && typeof nativeScanner.pickAndScan === 'function') {
+        try {
+          const res = await nativeScanner.pickAndScan();
+          const folderName = res?.folderName || '未命名文件夹';
+          const items = Array.isArray(res?.items) ? res.items : [];
+          if (!items.length) {
+            showToast('该文件夹下未找到音频/视频');
+            return;
+          }
+          await ingestNativeFolder(folderName, res.treeUri || folderName, items);
+          return;
+        } catch (err) {
+          const msg = String(err?.message || err || '');
+          if (msg.includes('CANCELLED')) return;
+          showToast('原生选目录失败，已回退文件选择');
+        }
+      }
+      dirInput.click();
+    }
+
+    async function ingestNativeFolder(folderName, treeUri, items) {
+      const groups = new Map();
+      for (const it of items) {
+        const relDir = String(it.relDir || '').trim();
+        const topSubDir = relDir ? relDir.split('/')[0] : '';
+        const groupTitle = topSubDir ? `${folderName}/${topSubDir}` : folderName;
+        if (!groups.has(groupTitle)) groups.set(groupTitle, []);
+        groups.get(groupTitle).push({ ...it, relDir });
+      }
+
+      const createdNames = [];
+      const baseSpeed = playlists[currentListName]?.speed || 1;
+
+      for (const [groupTitle, groupItems] of groups.entries()) {
+        const listName = makeUniquePlaylistName(groupTitle);
+        const tracks = groupItems
+          .map((it, i) => {
+            const name = it.name || `track_${i + 1}`;
+            const stem = stripExt(name);
+            return {
+              name,
+              relPath: `${listName}/${it.relDir ? it.relDir + '/' : ''}${name}`,
+              dir: it.relDir || '',
+              stem,
+              stemLower: stem.toLowerCase(),
+              normStem: normStem(name),
+              uri: it.uri,
+              nativeHasSubtitle: Boolean(it.hasSubtitle),
+              file: null,
+              subtitleFile: null,
+              subtitleName: '',
+              lastPos: 0,
+            };
+          })
+          .sort((a, b) => natCompare(a.relPath, b.relPath));
+
+        playlists[listName] = {
+          name: listName,
+          treeUri,
+          tracks,
+          lastTrackIdx: 0,
+          speed: baseSpeed,
+        };
+        createdNames.push(listName);
+      }
+
+      if (createdNames.length) {
+        currentListName = createdNames[0];
+        refreshListSelect();
+        renderPlaylist();
+        const firstPl = playlists[currentListName];
+        setSpeed(firstPl.speed || 1, false);
+        if (firstPl.tracks.length) playTrack(0, 0, true);
+        await persistAll();
+        showToast(createdNames.length > 1
+          ? `已拆分为 ${createdNames.length} 个播放列表`
+          : `已生成列表「${createdNames[0]}」`);
+      }
+    }
+
     function matchSubtitle(track, subFiles) {
       if (!subFiles.length) return null;
       const sameDir = subFiles.filter(s => s.dir === track.dir);
@@ -576,7 +676,6 @@
         || (subFiles.length === 1 ? subFiles[0] : null);
     }
 
-    // [功能4] 选文件夹自动扫描添加文件（递归收集音频与同名字幕、自然排序、增量保留进度）
     async function ingestFiles(fileList, mode = 'dir') {
       const files = Array.from(fileList || []);
       if (!files.length) return;
@@ -584,14 +683,18 @@
       for (const f of files) {
         const rel = f.webkitRelativePath || f.name;
         const parts = rel.split('/');
-        let folderName = '未命名文件夹', dir = '';
-        if (mode === 'dir' && parts.length > 1) { folderName = parts[0]; dir = parts.slice(1, -1).join('/'); }
-        else folderName = currentListName || `手动导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
-        if (!grouped.has(folderName)) grouped.set(folderName, []);
-        grouped.get(folderName).push({ file: f, rel, dir });
+        let rawFolder = '未命名文件夹', dir = '';
+        if (mode === 'dir' && parts.length > 1) {
+          rawFolder = parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+          dir = parts.slice(1, -1).join('/');
+        } else {
+          rawFolder = `导入_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
+        }
+        if (!grouped.has(rawFolder)) grouped.set(rawFolder, []);
+        grouped.get(rawFolder).push({ file: f, rel, dir });
       }
-      let lastFolder = '';
-      for (const [folderName, entries] of grouped.entries()) {
+      let lastCreated = '';
+      for (const [rawFolder, entries] of grouped.entries()) {
         const mediaFiles = [], subFiles = [];
         for (const { file: f, rel, dir } of entries) {
           const stem = stripExt(f.name);
@@ -600,41 +703,26 @@
           else if (SUB_EXT.test(f.name)) subFiles.push(item);
         }
         mediaFiles.sort((a, b) => natCompare(a.relPath, b.relPath));
-        const prev = playlists[folderName];
-        const prevMap = new Map((prev?.tracks || []).map(t => [t.relPath || t.name, t]));
-        const seen = new Set();
-        const tracks = [];
-        for (const m of mediaFiles) {
-          const key = m.relPath || m.name;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const old = prevMap.get(key);
+        const tracks = mediaFiles.map(m => {
           const sub = matchSubtitle(m, subFiles);
-          tracks.push({
-            ...m,
-            mediaBlob: m.file,
-            subtitleFile: sub ? sub.file : (old?.subtitleFile || null),
-            subtitleBlob: sub ? sub.file : (old?.subtitleBlob || null),
-            subtitleName: sub ? sub.name : (old?.subtitleName || ''),
-            lastPos: old?.lastPos || 0
-          });
-        }
-        playlists[folderName] = {
-          name: folderName,
-          tracks,
-          lastTrackIdx: Math.min(prev?.lastTrackIdx || 0, Math.max(0, tracks.length - 1)),
-          speed: prev?.speed || 1
-        };
-        lastFolder = folderName;
+          return {
+            ...m, mediaBlob: m.file,
+            subtitleFile: sub ? sub.file : null, subtitleBlob: sub ? sub.file : null,
+            subtitleName: sub ? sub.name : '', lastPos: 0
+          };
+        });
+        const listName = makeUniquePlaylistName(rawFolder);
+        playlists[listName] = { name: listName, tracks, lastTrackIdx: 0, speed: 1 };
+        lastCreated = listName;
       }
-      if (lastFolder) {
-        currentListName = lastFolder;
+      if (lastCreated) {
+        currentListName = lastCreated;
         refreshListSelect();
         renderPlaylist();
         const pl = playlists[currentListName];
         setSpeed(pl.speed || 1, false);
-        if (pl.tracks.length) playTrack(pl.lastTrackIdx || 0, pl.tracks[pl.lastTrackIdx || 0]?.lastPos || 0);
-        showToast(`已扫描添加 ${pl.tracks.length} 个媒体`);
+        if (pl.tracks.length) playTrack(0, 0, true);
+        showToast(`已生成列表「${lastCreated}」（${pl.tracks.length} 个媒体）`);
       }
       await persistAll();
     }
@@ -649,19 +737,22 @@
         playlistEl.innerHTML = '<div class="pl-path" style="padding:8px">未加载文件夹</div>';
         return;
       }
-      const matchedCount = pl.tracks.filter(x => x.subtitleFile).length;
+      const matchedCount = pl.tracks.filter(x => x.subtitleFile || x.nativeHasSubtitle).length;
       plSummary.textContent = `${pl.tracks.length} 个媒体 · ${matchedCount} 字幕`;
-      playlistEl.innerHTML = pl.tracks.map((item, i) => `
+      playlistEl.innerHTML = pl.tracks.map((item, i) => {
+        const hasSub = Boolean(item.subtitleFile || item.nativeHasSubtitle);
+        return `
         <div class="pl-item ${i === trackIdx ? 'active' : ''}" onclick="playTrack(${i})">
           <div style="min-width:0;flex:1">
             <div class="pl-name">#${i + 1} ${escapeHtml(item.name)}</div>
             <div class="pl-path">${escapeHtml(item.dir || '根目录')}${item.lastPos ? ' · 已听 ' + fmt(item.lastPos) : ''}</div>
           </div>
           <div class="pl-actions">
-            <span class="badge ${item.subtitleFile ? 'ok' : ''}">${item.subtitleFile ? '字幕' : '无字幕'}</span>
+            <span class="badge ${hasSub ? 'ok' : ''}">${hasSub ? '字幕' : '无字幕'}</span>
             <button class="del-btn" title="删除" onclick="deleteTrackFromPlaylist(${i}, event)">删除</button>
           </div>
-        </div>`).join('');
+        </div>`;
+      }).join('');
     }
 
     function parseSubtitleText(raw) {
@@ -703,14 +794,16 @@
       return res;
     }
 
-    function loadSubtitleFile(file, fallbackLabel, startPos = 0) {
+    function loadSubtitleFile(file, fallbackLabel, startPos = 0, nativeHasSubtitle = false) {
       vadSnappedForTrack = false;
       syncMergeAndVadUI();
       if (!file) {
         unmergedRawSentences = [{ start: 0, end: 9999, text: fallbackLabel || '无匹配字幕' }];
         rawSentences = unmergedRawSentences.map(x => ({ ...x }));
         rebuildSentencesFromRaw();
-        idx = 0; subOverlay.textContent = fallbackLabel || '无匹配字幕'; matchInfo.textContent = '字幕: 无';
+        idx = 0;
+        subOverlay.textContent = fallbackLabel || '无匹配字幕';
+        matchInfo.textContent = nativeHasSubtitle ? '字幕: 同名文件(原生)' : '字幕: 无';
         return;
       }
       const rd = new FileReader();
@@ -726,7 +819,7 @@
           matchInfo.textContent = `字幕: ${file.name || '已匹配'}`;
           renderList();
           if (autoVadEnabled) snapSentencesToSilence(true);
-        } else loadSubtitleFile(null, '字幕为空');
+        } else loadSubtitleFile(null, '字幕为空', startPos, nativeHasSubtitle);
       };
       rd.readAsText(file, 'utf-8');
     }
@@ -738,11 +831,16 @@
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
-      if (!item.file) { subOverlay.textContent = '文件丢失，请重新选择该文件夹'; renderPlaylist(); return; }
-      if (player._blobUrl) URL.revokeObjectURL(player._blobUrl);
-      const url = URL.createObjectURL(item.file);
-      player._blobUrl = url;
-      player.src = url;
+      if (!item.file && !item.uri) { subOverlay.textContent = '文件丢失，请重新选择该文件夹'; renderPlaylist(); return; }
+      if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = null; }
+      let srcUrl = '';
+      if (item.file) {
+        srcUrl = URL.createObjectURL(item.file);
+        player._blobUrl = srcUrl;
+      } else {
+        srcUrl = convertUriForWebView(item.uri);
+      }
+      player.src = srcUrl;
       player.playbackRate = pl.speed || 1;
       speedSelect.value = String(player.playbackRate);
       speedLabel.textContent = `倍速 ${player.playbackRate}x`;
@@ -751,7 +849,7 @@
         if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
         if (autoPlay) player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
       };
-      loadSubtitleFile(item.subtitleFile, item.name, resumePos);
+      loadSubtitleFile(item.subtitleFile, item.name, resumePos, Boolean(item.nativeHasSubtitle));
       renderPlaylist();
       persistAll();
     }
@@ -964,7 +1062,6 @@
       if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
     };
 
-    // [功能2 & 3] 遥控器手势状态机：无字幕快进/快退 10s；上下曲键 4 击切上下集
     let tapTimer = null, lastCode = '', tapCount = 0;
     function dispatchMediaKey(code) {
       let norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
@@ -977,7 +1074,6 @@
       const isPrev = norm === 'MediaTrackPrevious' || norm === 'VolumeDown';
       const isNext = norm === 'MediaTrackNext' || norm === 'VolumeUp';
 
-      // 4击立即切上下集，避免等待超时
       if ((isPrev || isNext) && tapCount >= 4) {
         clearTimeout(tapTimer);
         tapTimer = null;
@@ -1007,7 +1103,6 @@
         if (!dir) return;
 
         if (!currentTrackHasSubtitle()) {
-          // 无字幕：快退/快进 10 秒（连击按次数累加；若只想固定 10s 改为 dir * 10）
           seekRelative(dir * 10 * count);
           return;
         }
