@@ -824,34 +824,75 @@
       rd.readAsText(file, 'utf-8');
     }
 
-    function playTrack(i, resumePos = 0, autoPlay = true) {
+    async function resolvePlayableSrc(item) {
+      if (item.file) {
+        const url = URL.createObjectURL(item.file);
+        return { url, isBlob: true };
+      }
+      const nativeScanner = window.Capacitor?.Plugins?.FolderScanner;
+      if (item.uri && nativeScanner?.preparePlayableUri) {
+        const res = await nativeScanner.preparePlayableUri({ uri: item.uri, name: item.name || 'audio' });
+        if (res?.fileUrl) {
+          const converted = window.Capacitor?.convertFileSrc
+            ? window.Capacitor.convertFileSrc(res.fileUrl)
+            : res.fileUrl;
+          return { url: converted, isBlob: false };
+        }
+      }
+      return { url: convertUriForWebView(item.uri), isBlob: false };
+    }
+
+    let playSeq = 0;
+    async function playTrack(i, resumePos = 0, autoPlay = true) {
       const pl = playlists[currentListName];
       if (!pl || i < 0 || i >= pl.tracks.length) return;
+      const seq = ++playSeq;
       saveProgressNow();
       trackIdx = i;
       pl.lastTrackIdx = i;
       const item = pl.tracks[i];
-      if (!item.file && !item.uri) { subOverlay.textContent = '文件丢失，请重新选择该文件夹'; renderPlaylist(); return; }
-      if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = null; }
-      let srcUrl = '';
-      if (item.file) {
-        srcUrl = URL.createObjectURL(item.file);
-        player._blobUrl = srcUrl;
-      } else {
-        srcUrl = convertUriForWebView(item.uri);
+      if (!item.file && !item.uri) {
+        subOverlay.textContent = '文件丢失，请重新选择该文件夹';
+        renderPlaylist();
+        return;
       }
-      player.src = srcUrl;
-      player.playbackRate = pl.speed || 1;
-      speedSelect.value = String(player.playbackRate);
-      speedLabel.textContent = `倍速 ${player.playbackRate}x`;
-      seekLockUntil = Date.now() + 400;
-      player.onloadedmetadata = () => {
-        if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
-        if (autoPlay) player.play().then(() => { playBtn.textContent = '⏸'; ensureKeepAlive(); updateMediaSession(); }).catch(() => {});
-      };
+
       loadSubtitleFile(item.subtitleFile, item.name, resumePos, Boolean(item.nativeHasSubtitle));
       renderPlaylist();
       persistAll();
+
+      try {
+        const { url, isBlob } = await resolvePlayableSrc(item);
+        if (seq !== playSeq) {
+          if (isBlob) URL.revokeObjectURL(url);
+          return;
+        }
+        if (player._blobUrl) { URL.revokeObjectURL(player._blobUrl); player._blobUrl = null; }
+        if (isBlob) player._blobUrl = url;
+
+        player.src = url;
+        player.playbackRate = pl.speed || 1;
+        speedSelect.value = String(player.playbackRate);
+        speedLabel.textContent = `倍速 ${player.playbackRate}x`;
+        seekLockUntil = Date.now() + 400;
+        player.onloadedmetadata = () => {
+          if (seq !== playSeq) return;
+          if (resumePos > 0 && resumePos < player.duration - 1) player.currentTime = resumePos;
+          if (autoPlay) {
+            player.play().then(() => {
+              playBtn.textContent = '⏸';
+              ensureKeepAlive();
+              updateMediaSession();
+            }).catch(() => {});
+          }
+        };
+        player.onerror = () => {
+          const code = player.error?.code;
+          showToast(`播放失败(错误码 ${code || '未知'})：${item.name}`);
+        };
+      } catch (err) {
+        showToast(`读取媒体失败：${err?.message || err}`);
+      }
     }
 
     function saveProgressNow() {
