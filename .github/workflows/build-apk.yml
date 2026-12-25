@@ -291,3 +291,275 @@ jobs:
               private void onFolderPicked(PluginCall call, ActivityResult result) {
                   if (call == null) return;
                   if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+                      call.reject("CANCELLED");
+                      return;
+                  }
+                  Uri treeUri = result.getData().getData();
+                  if (treeUri == null) {
+                      call.reject("NO_URI");
+                      return;
+                  }
+
+                  final int takeFlags = result.getData().getFlags()
+                          & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                  try {
+                      getContext().getContentResolver().takePersistableUriPermission(
+                              treeUri,
+                              takeFlags != 0 ? takeFlags : Intent.FLAG_GRANT_READ_URI_PERMISSION
+                      );
+                  } catch (SecurityException ignored) {
+                  }
+
+                  DocumentFile root = DocumentFile.fromTreeUri(getContext(), treeUri);
+                  if (root == null) {
+                      call.reject("INVALID_ROOT");
+                      return;
+                  }
+
+                  List<ScannedFile> allFiles = new ArrayList<>();
+                  collectFiles(root, "", allFiles);
+
+                  Set<String> subKeys = new HashSet<>();
+                  for (ScannedFile sf : allFiles) {
+                      int dot = sf.name.lastIndexOf('.');
+                      if (dot <= 0) continue;
+                      String ext = sf.name.substring(dot + 1).toLowerCase(Locale.ROOT);
+                      if (SUB_EXTS.contains(ext)) {
+                          String base = sf.name.substring(0, dot).toLowerCase(Locale.ROOT);
+                          String key = sf.relDir.isEmpty() ? base : (sf.relDir.toLowerCase(Locale.ROOT) + "/" + base);
+                          subKeys.add(key);
+                      }
+                  }
+
+                  List<JSObject> items = new ArrayList<>();
+                  for (ScannedFile sf : allFiles) {
+                      int dot = sf.name.lastIndexOf('.');
+                      if (dot <= 0) continue;
+                      String base = sf.name.substring(0, dot).toLowerCase(Locale.ROOT);
+                      String ext = sf.name.substring(dot + 1).toLowerCase(Locale.ROOT);
+                      if (AUDIO_EXTS.contains(ext)) {
+                          String key = sf.relDir.isEmpty() ? base : (sf.relDir.toLowerCase(Locale.ROOT) + "/" + base);
+                          JSObject obj = new JSObject();
+                          obj.put("name", sf.name);
+                          obj.put("relDir", sf.relDir);
+                          obj.put("uri", sf.file.getUri().toString());
+                          obj.put("hasSubtitle", subKeys.contains(key));
+                          items.add(obj);
+                      }
+                  }
+
+                  items.sort(Comparator.comparing(o ->
+                          (o.getString("relDir", "") + "/" + o.getString("name", "")).toLowerCase(Locale.ROOT)));
+
+                  JSArray arr = new JSArray();
+                  for (JSObject item : items) arr.put(item);
+
+                  JSObject ret = new JSObject();
+                  ret.put("treeUri", treeUri.toString());
+                  ret.put("folderName", root.getName() != null ? root.getName() : "");
+                  ret.put("items", arr);
+                  call.resolve(ret);
+              }
+
+              private void collectFiles(DocumentFile dir, String relDir, List<ScannedFile> out) {
+                  DocumentFile[] children = dir.listFiles();
+                  if (children == null) return;
+                  for (DocumentFile child : children) {
+                      String name = child.getName();
+                      if (name == null) continue;
+                      String nextRel = relDir.isEmpty() ? name : (relDir + "/" + name);
+                      if (child.isDirectory()) {
+                          collectFiles(child, nextRel, out);
+                      } else if (child.isFile()) {
+                          out.add(new ScannedFile(child, relDir, name));
+                      }
+                  }
+              }
+          }
+          JAVA_EOF
+
+          cat << 'JAVA_EOF' > "$PKG_DIR/MainActivity.java"
+          package com.local.yixin;
+
+          import android.Manifest;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.lang.ref.WeakReference;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static WeakReference<MainActivity> instanceRef = new WeakReference<>(null);
+              private static final List<String> pendingKeys = new ArrayList<>();
+
+              public class AndroidBridge {
+                  @JavascriptInterface
+                  public void setPlaybackState(boolean playing, String title, String text) {
+                      runOnUiThread(() -> startPlaybackService(title, text, playing));
+                  }
+              }
+
+              public static void dispatchKeyFromService(String code) {
+                  if (code == null) return;
+                  MainActivity act = instanceRef.get();
+                  if (act != null && act.getBridge() != null && act.getBridge().getWebView() != null) {
+                      act.sendKeyToWeb(code);
+                  } else {
+                      synchronized (pendingKeys) {
+                          pendingKeys.add(code);
+                      }
+                  }
+              }
+
+              private void flushPendingKeys() {
+                  List<String> copy;
+                  synchronized (pendingKeys) {
+                      if (pendingKeys.isEmpty()) return;
+                      copy = new ArrayList<>(pendingKeys);
+                      pendingKeys.clear();
+                  }
+                  for (String code : copy) {
+                      sendKeyToWeb(code);
+                  }
+              }
+
+              private void sendKeyToWeb(String code) {
+                  runOnUiThread(() -> {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          WebView wv = getBridge().getWebView();
+                          String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:{code:'" + code + "'}}));";
+                          wv.evaluateJavascript(js, null);
+                      }
+                  });
+              }
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(FolderScannerPlugin.class);
+                  super.onCreate(savedInstanceState);
+                  instanceRef = new WeakReference<>(this);
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this,
+                                  new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2001);
+                      }
+                  }
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  }
+              }
+
+              public void startPlaybackService(String title, String text, boolean playing) {
+                  Intent i = new Intent(this, PlaybackForegroundService.class);
+                  i.setAction(PlaybackForegroundService.ACTION_SYNC);
+                  i.putExtra("title", title);
+                  i.putExtra("text", text);
+                  i.putExtra("playing", playing);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      startForegroundService(i);
+                  } else {
+                      startService(i);
+                  }
+              }
+
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  instanceRef = new WeakReference<>(this);
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  }
+                  startPlaybackService("听力复读机", "后台保活中", false);
+                  flushPendingKeys();
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  instanceRef = new WeakReference<>(this);
+                  flushPendingKeys();
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (instanceRef.get() == this) {
+                      instanceRef.clear();
+                  }
+                  super.onDestroy();
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent event) {
+                  int kc = event.getKeyCode();
+                  String mapped = null;
+                  if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                          || kc == KeyEvent.KEYCODE_HEADSETHOOK
+                          || kc == KeyEvent.KEYCODE_MEDIA_PLAY
+                          || kc == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                      mapped = "MediaPlayPause";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                      mapped = "MediaTrackPrevious";
+                  } else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                      mapped = "MediaTrackNext";
+                  }
+                  if (mapped != null) {
+                      if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                          sendKeyToWeb(mapped);
+                      }
+                      return true;
+                  }
+                  return super.dispatchKeyEvent(event);
+              }
+          }
+          JAVA_EOF
+
+          python3 - << 'PYEOF'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest_path.exists():
+              ns = "http://schemas.android.com/apk/res/android"
+              ET.register_namespace("android", ns)
+              tree = ET.parse(manifest_path)
+              root = tree.getroot()
+              perms = [
+                  "android.permission.WAKE_LOCK",
+                  "android.permission.FOREGROUND_SERVICE",
+                  "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                  "android.permission.POST_NOTIFICATIONS",
+              ]
+              existing = {el.attrib.get(f"{{{ns}}}name") for el in root.findall("uses-permission")}
+              for p in perms:
+                  if p not in existing:
+                      root.insert(0, ET.Element("uses-permission", {f"{{{ns}}}name": p}))
+              app = root.find("application")
+              if app is not None:
+                  svc_name = "com.local.yixin.PlaybackForegroundService"
+                  if not any(el.attrib.get(f"{{{ns}}}name") == svc_name for el in app.findall("service")):
+                      ET.SubElement(app, "service", {
+                          f"{{{ns}}}name": svc_name,
+                          f"{{{ns}}}exported": "false",
+                          f"{{{ns}}}foregroundServiceType": "mediaPlayback",
+                      })
+              tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          PYEOF
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yixin-repeater-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
