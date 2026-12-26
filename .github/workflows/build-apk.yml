@@ -167,6 +167,7 @@ jobs:
           package com.yixin.repeater;
 
           import android.app.Activity;
+          import android.content.Intent;
           import android.widget.Toast;
 
           import com.getcapacitor.Plugin;
@@ -180,19 +181,37 @@ jobs:
               @PluginMethod
               public void pickFolder(PluginCall call) {
                   Activity activity = getActivity();
-                  if (activity == null) {
-                      call.reject("Activity unavailable");
+                  MainActivity target = (activity instanceof MainActivity)
+                          ? (MainActivity) activity
+                          : MainActivity.getActiveInstance();
+
+                  if (target != null) {
+                      target.runOnUiThread(() -> {
+                          Toast.makeText(target, "调用 MainActivity 目录选择器...", Toast.LENGTH_SHORT).show();
+                          target.openFolderPickerNative();
+                      });
+                      call.resolve();
                       return;
                   }
-                  activity.runOnUiThread(() -> {
-                      if (activity instanceof MainActivity) {
-                          Toast.makeText(activity, "调用 MainActivity 目录选择器...", Toast.LENGTH_SHORT).show();
-                          ((MainActivity) activity).openFolderPickerNative();
-                          call.resolve();
-                      } else {
-                          call.reject("MainActivity unavailable");
-                      }
-                  });
+
+                  if (activity != null) {
+                      activity.runOnUiThread(() -> {
+                          try {
+                              Toast.makeText(activity, "打开系统目录授权页...", Toast.LENGTH_SHORT).show();
+                              Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                              intent.addFlags(
+                                      Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                              | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                              | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                              );
+                              activity.startActivity(intent);
+                          } catch (Exception ignored) {}
+                      });
+                      call.resolve();
+                      return;
+                  }
+
+                  call.reject("Activity unavailable");
               }
           }
           EOF
@@ -256,6 +275,10 @@ jobs:
               private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
               private static final List<String> pendingKeys = new ArrayList<>();
 
+              public static MainActivity getActiveInstance() {
+                  return activeInstance.get();
+              }
+
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
               private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final Map<String, Long> lastKeyTs = new HashMap<>();
@@ -308,6 +331,7 @@ jobs:
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
+                  activeInstance = new WeakReference<>(this);
                   registerPlugin(FolderPickerPlugin.class);
                   super.onCreate(savedInstanceState);
                   activeInstance = new WeakReference<>(this);
@@ -319,6 +343,7 @@ jobs:
               @Override
               public void onResume() {
                   super.onResume();
+                  activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
               }
 
