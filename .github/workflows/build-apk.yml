@@ -505,7 +505,7 @@ jobs:
               }
 
               @Override
-              protected void onDestroy() {
+              public void onDestroy() {
                   if (bound) { unbindService(serviceConn); bound = false; }
                   serverRunning = false;
                   if (serverSocket != null) {
