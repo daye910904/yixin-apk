@@ -672,7 +672,7 @@ jobs:
             }
           ]
           EOF
-          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json
+          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json android/app/build/outputs/apk/debug/app-debug.apk 2>/dev/null || true
 
       - name: Build Debug APK
         run: |
@@ -682,4 +682,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yixin-repeater-debug
+          name: yixin-repeater-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
