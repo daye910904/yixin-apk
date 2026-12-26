@@ -473,12 +473,31 @@ jobs:
                   ioPool.execute(() -> collectAndSendTree(treeUri));
               }
 
+              private String resolveFolderName(Uri treeUri, DocumentFile root) {
+                  if (root != null && root.getName() != null && !root.getName().trim().isEmpty()) {
+                      return root.getName().trim();
+                  }
+                  try {
+                      String path = treeUri.getPath();
+                      if (path != null) {
+                          int colon = path.lastIndexOf(':');
+                          String tail = colon >= 0 ? path.substring(colon + 1) : path;
+                          if (tail.contains("/")) tail = tail.substring(tail.lastIndexOf('/') + 1);
+                          tail = URLDecoder.decode(tail, StandardCharsets.UTF_8.name()).trim();
+                          if (!tail.isEmpty()) return tail;
+                      }
+                  } catch (Exception ignored) {}
+                  return "导入文件夹";
+              }
+
               private void collectAndSendTree(Uri treeUri) {
                   try {
                       DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
-                      if (root == null || !root.isDirectory()) return;
-                      String folderName = root.getName();
-                      if (folderName == null || folderName.trim().isEmpty()) folderName = "导入文件夹";
+                      if (root == null || !root.isDirectory()) {
+                          mainHandler.post(() -> Toast.makeText(this, "无法访问该目录", Toast.LENGTH_LONG).show());
+                          return;
+                      }
+                      String folderName = resolveFolderName(treeUri, root);
 
                       File cacheRoot = new File(getCacheDir(), "picked_trees/" + UUID.randomUUID());
                       if (!cacheRoot.exists()) cacheRoot.mkdirs();
@@ -490,7 +509,7 @@ jobs:
                       final String jsonStr = arr.toString();
                       final int count = arr.length();
                       mainHandler.post(() -> {
-                          Toast.makeText(this, "已导入 " + count + " 个文件", Toast.LENGTH_SHORT).show();
+                          Toast.makeText(this, "已扫描 " + count + " 个媒体/字幕文件", Toast.LENGTH_SHORT).show();
                           WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                           if (webView != null) {
                               String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
@@ -663,5 +682,4 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yixin-repeater-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: yixin-repeater-debug
