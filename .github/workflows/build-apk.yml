@@ -269,7 +269,6 @@ jobs:
                           flushPendingKeys(webView);
                       }
 
-                      WebChromeClient prevClient = getBridge().getWebChromeClient();
                       webView.setWebChromeClient(new WebChromeClient() {
                           @Override
                           public boolean onShowFileChooser(
@@ -304,9 +303,6 @@ jobs:
                                   return true;
                               } catch (Exception e) {
                                   webFilePathCallback = null;
-                                  if (prevClient != null) {
-                                      return prevClient.onShowFileChooser(view, filePathCallback, fileChooserParams);
-                                  }
                                   return false;
                               }
                           }
