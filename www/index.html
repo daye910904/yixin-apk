@@ -55,6 +55,8 @@
     .item-text { font-size: 14px; line-height: 1.45; }
     .masked { filter: blur(5px); }
     .hint { font-size: 11px; color: var(--muted); padding: 0 12px 10px; line-height: 1.5; }
+    .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 12px; z-index: 99; opacity: 0; pointer-events: none; transition: opacity .2s; }
+    .toast.show { opacity: 1; }
   </style>
 </head>
 <body>
@@ -149,6 +151,8 @@
     </div>
   </main>
 
+  <div class="toast" id="toast"></div>
+
   <script>
     const DB_NAME = 'yixin_db_v1';
     const STORE_NAME = 'playlists_store';
@@ -166,6 +170,7 @@
     const trackModeBtn = document.getElementById('trackModeBtn');
     const mergeBtn = document.getElementById('mergeBtn');
     const vadBtn = document.getElementById('vadBtn');
+    const toastEl = document.getElementById('toast');
 
     const MEDIA_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v)$/i;
     const SUB_EXT = /\.(srt|lrc|vtt|txt)$/i;
@@ -187,6 +192,14 @@
     let timingCfg = { subOffset: 0, startPad: 0.06, endPad: 0.05 };
     const peaks = Array.from({ length: 100 }, () => Math.random() * 0.75 + 0.15);
 
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    }
+
     const natCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     const stripExt = (name) => name.replace(/\.[^.]+$/, '');
     const normStem = (name) => stripExt(name).toLowerCase().replace(/[\s._-]+/g, '');
@@ -195,9 +208,11 @@
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
     function openFolderPicker() {
-      if (window.AndroidBridge?.pickFolder) {
+      if (window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function') {
+        showToast('调用原生目录选择器...');
         window.AndroidBridge.pickFolder();
       } else {
+        showToast('未检测到原生桥，已改用网页选文件夹');
         dirInput.click();
       }
     }
@@ -205,7 +220,7 @@
     window.onNativeFolderPicked = async (folderName, filesMetaJson) => {
       try {
         const items = JSON.parse(filesMetaJson || '[]');
-        if (!items.length) return;
+        if (!items.length) { showToast('目录内未找到音视频或字幕'); return; }
         const files = [];
         for (const it of items) {
           const res = await fetch(it.url);
@@ -217,6 +232,7 @@
         await ingestFiles(files, 'dir');
       } catch (e) {
         console.error('Native folder pick failed:', e);
+        showToast('导入目录失败');
       }
     };
 
@@ -985,16 +1001,3 @@
       else if (code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (code === 'ArrowLeft') prevSentence();
       else if (code === 'ArrowRight') nextSentence();
-    });
-
-    loadSavedPlaylists().then(() => {
-      syncTrackModeUI();
-      syncMergeAndVadUI();
-      refreshListSelect();
-      renderList();
-      drawWave();
-      updateMediaSession();
-    });
-  </script>
-</body>
-</html>
