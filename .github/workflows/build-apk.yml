@@ -167,16 +167,11 @@ jobs:
           package com.yixin.repeater;
 
           import android.app.Activity;
-          import android.content.Intent;
-          import android.net.Uri;
           import android.widget.Toast;
-
-          import androidx.activity.result.ActivityResult;
 
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.ActivityCallback;
           import com.getcapacitor.annotation.CapacitorPlugin;
 
           @CapacitorPlugin(name = "FolderPicker")
@@ -194,45 +189,10 @@ jobs:
                           Toast.makeText(activity, "调用 MainActivity 目录选择器...", Toast.LENGTH_SHORT).show();
                           ((MainActivity) activity).openFolderPickerNative();
                           call.resolve();
-                          return;
+                      } else {
+                          call.reject("MainActivity unavailable");
                       }
-                      Toast.makeText(activity, "正在打开目录授权页...", Toast.LENGTH_SHORT).show();
-                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                      intent.addFlags(
-                              Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                      );
-                      startActivityForResult(call, intent, "onFolderResult");
                   });
-              }
-
-              @ActivityCallback
-              private void onFolderResult(PluginCall call, ActivityResult result) {
-                  if (call == null) return;
-                  Activity activity = getActivity();
-                  if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-                      if (activity != null) Toast.makeText(activity, "目录选择已取消", Toast.LENGTH_SHORT).show();
-                      call.reject("Cancelled");
-                      return;
-                  }
-                  Uri treeUri = result.getData().getData();
-                  if (treeUri == null) {
-                      if (activity != null) Toast.makeText(activity, "未获取到目录 URI", Toast.LENGTH_SHORT).show();
-                      call.reject("No URI");
-                      return;
-                  }
-                  try {
-                      final int takeFlags = result.getData().getFlags()
-                              & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                      getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                  } catch (Exception ignored) {}
-
-                  if (activity instanceof MainActivity) {
-                      Toast.makeText(activity, "已授权目录，开始扫描...", Toast.LENGTH_SHORT).show();
-                      ((MainActivity) activity).handlePickedTreeUri(treeUri);
-                  }
-                  call.resolve();
               }
           }
           EOF
@@ -314,7 +274,7 @@ jobs:
                           if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                               Uri treeUri = result.getData().getData();
                               if (treeUri == null) {
-                                  Toast.makeText(this, "未获取到目录 URI", Toast.LENGTH_SHORT).show();
+                                  notifyWebStatus("未获取到目录 URI", "err");
                                   return;
                               }
                               try {
@@ -322,10 +282,10 @@ jobs:
                                           & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                                   getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
                               } catch (Exception ignored) {}
-                              Toast.makeText(this, "已授权目录，开始扫描...", Toast.LENGTH_SHORT).show();
+                              notifyWebStatus("已授权目录，开始扫描...", "");
                               handlePickedTreeUri(treeUri);
                           } else {
-                              Toast.makeText(this, "目录选择已取消 (code=" + result.getResultCode() + ")", Toast.LENGTH_SHORT).show();
+                              notifyWebStatus("目录选择已取消 (code=" + result.getResultCode() + ")", "err");
                           }
                       }
               );
@@ -360,6 +320,18 @@ jobs:
               public void onResume() {
                   super.onResume();
                   registerNativeBridgeNow();
+              }
+
+              private void notifyWebStatus(String msg, String level) {
+                  runOnUiThread(() -> {
+                      Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                      if (webView != null) {
+                          String js = "window.setImportStatus && window.setImportStatus("
+                                  + JSONObject.quote(msg) + "," + JSONObject.quote(level) + ");";
+                          webView.evaluateJavascript(js, null);
+                      }
+                  });
               }
 
               private void registerNativeBridgeNow() {
@@ -468,7 +440,6 @@ jobs:
               public void openFolderPickerNative() {
                   mainHandler.post(() -> {
                       try {
-                          Toast.makeText(this, "正在打开目录授权页...", Toast.LENGTH_SHORT).show();
                           Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                           intent.addFlags(
                                   Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -477,14 +448,13 @@ jobs:
                           );
                           folderLauncher.launch(intent);
                       } catch (Exception e) {
-                          Toast.makeText(this, "无法打开目录选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                          notifyWebStatus("无法打开目录选择器: " + e.getMessage(), "err");
                       }
                   });
               }
 
               public void handlePickedTreeUri(Uri treeUri) {
                   if (treeUri == null) return;
-                  Toast.makeText(this, "正在扫描文件夹...", Toast.LENGTH_SHORT).show();
                   ioPool.execute(() -> collectAndSendTree(treeUri));
               }
 
@@ -509,7 +479,7 @@ jobs:
                   try {
                       DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
                       if (root == null || !root.isDirectory()) {
-                          mainHandler.post(() -> Toast.makeText(this, "无法访问该目录", Toast.LENGTH_LONG).show());
+                          notifyWebStatus("无法访问该目录 (root null)", "err");
                           return;
                       }
                       String folderName = resolveFolderName(treeUri, root);
@@ -523,18 +493,20 @@ jobs:
                       final String finalFolderName = folderName;
                       final String jsonStr = arr.toString();
                       final int count = arr.length();
-                      mainHandler.post(() -> {
-                          Toast.makeText(this, "已扫描 " + count + " 个媒体/字幕文件", Toast.LENGTH_SHORT).show();
+                      runOnUiThread(() -> {
+                          Toast.makeText(this, "已扫描 " + count + " 个文件，正在生成列表...", Toast.LENGTH_SHORT).show();
                           WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                           if (webView != null) {
                               String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
                                       + JSONObject.quote(finalFolderName) + ","
                                       + JSONObject.quote(jsonStr) + ");";
                               webView.evaluateJavascript(js, null);
+                          } else {
+                              notifyWebStatus("WebView 为空，无法回传", "err");
                           }
                       });
                   } catch (Exception e) {
-                      mainHandler.post(() -> Toast.makeText(this, "读取失败: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                      notifyWebStatus("读取失败: " + e.getMessage(), "err");
                   }
               }
 
