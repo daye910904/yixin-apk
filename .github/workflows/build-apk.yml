@@ -274,29 +274,17 @@ jobs:
                           public boolean onShowFileChooser(
                                   WebView view,
                                   ValueCallback<Uri[]> filePathCallback,
-                                  FileChooserParams fileChooserParams
+                                  WebChromeClient.FileChooserParams fileChooserParams
                           ) {
                               if (webFilePathCallback != null) {
                                   webFilePathCallback.onReceiveValue(null);
                               }
                               webFilePathCallback = filePathCallback;
 
-                              Intent intent = null;
-                              try {
-                                  if (fileChooserParams != null) {
-                                      intent = fileChooserParams.createIntent();
-                                      if (fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                                          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                                      }
-                                  }
-                              } catch (Exception ignored) {}
-
-                              if (intent == null) {
-                                  intent = new Intent(Intent.ACTION_GET_CONTENT);
-                                  intent.addCategory(Intent.CATEGORY_OPENABLE);
-                                  intent.setType("*/*");
-                                  intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                              }
+                              Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                              intent.addCategory(Intent.CATEGORY_OPENABLE);
+                              intent.setType("*/*");
+                              intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
 
                               try {
                                   startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_WEB_FILE_CHOOSER);
@@ -627,7 +615,7 @@ jobs:
       - name: Build Debug APK
         run: |
           cd android
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --rerun-tasks
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
