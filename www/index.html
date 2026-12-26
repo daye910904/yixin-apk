@@ -63,7 +63,7 @@
     <div style="display:flex;gap:6px">
       <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
       <input type="file" id="filesInput" multiple hidden />
-      <button class="btn btn-primary" onclick="dirInput.click()">📁 选文件夹</button>
+      <button class="btn btn-primary" onclick="openFolderPicker()">📁 选文件夹</button>
       <button class="btn" onclick="filesInput.click()">📄 选文件</button>
       <button class="btn" onclick="toggleTheme()">🌙</button>
     </div>
@@ -193,6 +193,32 @@
     const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
+
+    function openFolderPicker() {
+      if (window.AndroidBridge?.pickFolder) {
+        window.AndroidBridge.pickFolder();
+      } else {
+        dirInput.click();
+      }
+    }
+
+    window.onNativeFolderPicked = async (folderName, filesMetaJson) => {
+      try {
+        const items = JSON.parse(filesMetaJson || '[]');
+        if (!items.length) return;
+        const files = [];
+        for (const it of items) {
+          const res = await fetch(it.url);
+          const blob = await res.blob();
+          const f = new File([blob], it.name, { type: it.mime || blob.type || '' });
+          Object.defineProperty(f, 'webkitRelativePath', { value: `${folderName}/${it.relPath || it.name}` });
+          files.push(f);
+        }
+        await ingestFiles(files, 'dir');
+      } catch (e) {
+        console.error('Native folder pick failed:', e);
+      }
+    };
 
     function uniquePlaylistName(baseName) {
       const clean = (baseName || '未命名列表').trim() || '未命名列表';
