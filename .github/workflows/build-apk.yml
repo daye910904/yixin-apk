@@ -291,6 +291,9 @@ jobs:
               private volatile boolean serverRunning = false;
               private int localPort = 0;
 
+              private volatile String lastStatusMsg = "";
+              private volatile String lastStatusLevel = "";
+
               private final ActivityResultLauncher<Intent> folderLauncher = registerForActivityResult(
                       new ActivityResultContracts.StartActivityForResult(),
                       result -> {
@@ -345,15 +348,20 @@ jobs:
                   super.onResume();
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
+                  if (!lastStatusMsg.isEmpty()) {
+                      mainHandler.postDelayed(() -> notifyWebStatus(lastStatusMsg, lastStatusLevel), 500);
+                  }
               }
 
               private void notifyWebStatus(String msg, String level) {
+                  lastStatusMsg = msg;
+                  lastStatusLevel = level != null ? level : "";
                   runOnUiThread(() -> {
-                      Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                      Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                       if (webView != null) {
                           String js = "window.setImportStatus && window.setImportStatus("
-                                  + JSONObject.quote(msg) + "," + JSONObject.quote(level) + ");";
+                                  + JSONObject.quote(msg) + "," + JSONObject.quote(lastStatusLevel) + ");";
                           webView.evaluateJavascript(js, null);
                       }
                   });
@@ -479,7 +487,11 @@ jobs:
               }
 
               public void handlePickedTreeUri(Uri treeUri) {
-                  if (treeUri == null) return;
+                  if (treeUri == null) {
+                      notifyWebStatus("treeUri 为空", "err");
+                      return;
+                  }
+                  notifyWebStatus("已收到目录授权，开始扫描...", "");
                   ioPool.execute(() -> collectAndSendTree(treeUri));
               }
 
@@ -530,8 +542,8 @@ jobs:
                               notifyWebStatus("WebView 为空，无法回传", "err");
                           }
                       });
-                  } catch (Exception e) {
-                      notifyWebStatus("读取失败: " + e.getMessage(), "err");
+                  } catch (Throwable t) {
+                      notifyWebStatus("读取失败(" + t.getClass().getSimpleName() + "): " + t.getMessage(), "err");
                   }
               }
 
