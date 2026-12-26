@@ -1,9 +1,9 @@
 name: Build Android APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -16,451 +16,414 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: "20"
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: "temurin"
+          java-version: "17"
 
-      - name: Install dependencies
-        run: npm install
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Add Android platform & sync
+      - name: Install Capacitor dependencies
         run: |
-          if [ ! -d "android" ]; then
+          if [ ! -f package.json ]; then
+            npm init -y
+            npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+            npx cap init "听力复读机" "com.yixin.repeater" --web-dir www
             npx cap add android
+          else
+            npm ci || npm install
+            if [ ! -d android ]; then
+              npx cap add android
+            fi
           fi
-          npx cap sync android
 
-      - name: Configure MediaSession background service, FolderScanner, JS bridge & permissions
+      - name: Ensure documentfile dependency & app_name
         run: |
-          set -e
-          PKG_DIR="android/app/src/main/java/com/local/yixin"
-          mkdir -p "$PKG_DIR"
+          BUILD_GRADLE="android/app/build.gradle"
+          if [ -f "$BUILD_GRADLE" ] && ! grep -q "androidx.documentfile:documentfile" "$BUILD_GRADLE"; then
+            sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$BUILD_GRADLE"
+          fi
+          STRINGS_XML="android/app/src/main/res/values/strings.xml"
+          if [ -f "$STRINGS_XML" ]; then
+            sed -i 's|<string name="app_name">.*</string>|<string name="app_name">听力复读机</string>|g' "$STRINGS_XML"
+          fi
 
-          python3 - << 'PYEOF'
-          from pathlib import Path
-          gradle_path = Path("android/app/build.gradle")
-          if gradle_path.exists():
-              text = gradle_path.read_text(encoding="utf-8")
-              deps = [
-                  'implementation "androidx.media:media:1.7.0"',
-                  'implementation "androidx.documentfile:documentfile:1.0.1"',
-              ]
-              if "dependencies {" in text:
-                  insert_block = "\n    ".join(d for d in deps if d not in text)
-                  if insert_block:
-                      text = text.replace("dependencies {", "dependencies {\n    " + insert_block, 1)
-              gradle_path.write_text(text, encoding="utf-8")
-          PYEOF
-
-          cat << 'JAVA_EOF' > "$PKG_DIR/PlaybackForegroundService.java"
-          package com.local.yixin;
+      - name: Write PlaybackForegroundService.java
+        run: |
+          mkdir -p android/app/src/main/java/com/yixin/repeater
+          cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/PlaybackForegroundService.java
+          package com.yixin.repeater;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
-          import android.app.PendingIntent;
           import android.app.Service;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
+          import android.os.Binder;
           import android.os.Build;
           import android.os.IBinder;
-          import android.support.v4.media.MediaMetadataCompat;
-          import android.support.v4.media.session.MediaSessionCompat;
-          import android.support.v4.media.session.PlaybackStateCompat;
+
           import androidx.core.app.NotificationCompat;
 
           public class PlaybackForegroundService extends Service {
-              public static final String CHANNEL_ID = "yixin_bg_channel";
+              public static final String CHANNEL_ID = "yixin_silent_keepalive";
               public static final int NOTIF_ID = 1001;
 
-              public static final String ACTION_START = "com.local.yixin.action.START";
-              public static final String ACTION_SYNC = "com.local.yixin.action.SYNC";
-              public static final String ACTION_STOP = "com.local.yixin.action.STOP";
+              private final IBinder binder = new LocalBinder();
 
-              private MediaSessionCompat mediaSession;
-              private String currentTitle = "听力复读机";
-              private String currentText = "后台保活中";
-              private boolean isPlaying = false;
+              public class LocalBinder extends Binder {
+                  public PlaybackForegroundService getService() {
+                      return PlaybackForegroundService.this;
+                  }
+              }
 
               @Override
               public void onCreate() {
                   super.onCreate();
                   createChannel();
-                  initMediaSession();
-              }
-
-              private void initMediaSession() {
-                  mediaSession = new MediaSessionCompat(this, "YixinMediaSession");
-                  mediaSession.setFlags(
-                          MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
-                          MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-                  );
-                  mediaSession.setCallback(new MediaSessionCompat.Callback() {
-                      @Override
-                      public void onPlay() {
-                          isPlaying = true;
-                          MainActivity.dispatchKeyFromService("MediaPlayPause");
-                          pushPlaybackState();
-                      }
-
-                      @Override
-                      public void onPause() {
-                          isPlaying = false;
-                          MainActivity.dispatchKeyFromService("MediaPlayPause");
-                          pushPlaybackState();
-                      }
-
-                      @Override
-                      public void onSkipToPrevious() {
-                          MainActivity.dispatchKeyFromService("MediaTrackPrevious");
-                      }
-
-                      @Override
-                      public void onSkipToNext() {
-                          MainActivity.dispatchKeyFromService("MediaTrackNext");
-                      }
-
-                      @Override
-                      public void onStop() {
-                          isPlaying = false;
-                          MainActivity.dispatchKeyFromService("MediaPlayPause");
-                          pushPlaybackState();
-                      }
-                  });
-                  mediaSession.setActive(true);
-                  pushPlaybackState();
-              }
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  String action = intent != null ? intent.getAction() : ACTION_START;
-                  if (ACTION_STOP.equals(action)) {
-                      if (mediaSession != null) {
-                          mediaSession.setActive(false);
-                          mediaSession.release();
-                      }
-                      stopForeground(STOP_FOREGROUND_REMOVE);
-                      stopSelf();
-                      return START_NOT_STICKY;
-                  }
-
-                  if (intent != null) {
-                      if (intent.hasExtra("title")) currentTitle = intent.getStringExtra("title");
-                      if (intent.hasExtra("text")) currentText = intent.getStringExtra("text");
-                      if (intent.hasExtra("playing")) isPlaying = intent.getBooleanExtra("playing", isPlaying);
-                  }
-
-                  startAsForeground(buildSilentKeepAliveNotification());
-                  pushPlaybackState();
-                  return START_STICKY;
-              }
-
-              private void pushPlaybackState() {
-                  if (mediaSession == null) return;
-                  long actions = PlaybackStateCompat.ACTION_PLAY |
-                          PlaybackStateCompat.ACTION_PAUSE |
-                          PlaybackStateCompat.ACTION_PLAY_PAUSE |
-                          PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
-                          PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
-                          PlaybackStateCompat.ACTION_STOP;
-                  int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
-                  PlaybackStateCompat pb = new PlaybackStateCompat.Builder()
-                          .setActions(actions)
-                          .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, isPlaying ? 1.0f : 0.0f)
-                          .build();
-                  mediaSession.setPlaybackState(pb);
-                  mediaSession.setMetadata(new MediaMetadataCompat.Builder()
-                          .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-                          .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentText)
-                          .build());
-                  mediaSession.setActive(true);
-              }
-
-              private void startAsForeground(Notification n) {
+                  Notification n = buildNotification("听力复读机", "后台保活中");
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                      int type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                              ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0;
-                      startForeground(NOTIF_ID, n, type);
+                      startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
                   } else {
                       startForeground(NOTIF_ID, n);
                   }
               }
 
-              private Notification buildSilentKeepAliveNotification() {
-                  Intent openIntent = new Intent(this, MainActivity.class);
-                  openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                  PendingIntent contentPi = PendingIntent.getActivity(
-                          this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-
-                  return new NotificationCompat.Builder(this, CHANNEL_ID)
-                          .setSmallIcon(android.R.drawable.ic_media_play)
-                          .setContentTitle("听力复读机")
-                          .setContentText("后台播放保活中")
-                          .setContentIntent(contentPi)
-                          .setOngoing(true)
-                          .setSilent(true)
-                          .setPriority(NotificationCompat.PRIORITY_MIN)
-                          .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                          .build();
-              }
-
               private void createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
-                              CHANNEL_ID, "听力复读机后台保活", NotificationManager.IMPORTANCE_MIN);
+                              CHANNEL_ID,
+                              "后台保活",
+                              NotificationManager.IMPORTANCE_MIN
+                      );
                       ch.setShowBadge(false);
-                      ch.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) nm.createNotificationChannel(ch);
                   }
               }
 
+              private Notification buildNotification(String title, String text) {
+                  return new NotificationCompat.Builder(this, CHANNEL_ID)
+                          .setContentTitle(title)
+                          .setContentText(text)
+                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setPriority(NotificationCompat.PRIORITY_MIN)
+                          .setOngoing(true)
+                          .build();
+              }
+
+              public void attachActivity(MainActivity activity) {
+                  // 占位钩子，保留与 MainActivity 的绑定关系
+              }
+
+              public void updateState(boolean playing, String title, String artist) {
+                  Notification n = buildNotification(
+                          title != null && !title.isEmpty() ? title : "听力复读机",
+                          (playing ? "播放中 · " : "已暂停 · ") + (artist != null ? artist : "")
+                  );
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  if (nm != null) nm.notify(NOTIF_ID, n);
+              }
+
               @Override
-              public void onDestroy() {
-                  if (mediaSession != null) {
-                      mediaSession.setActive(false);
-                      mediaSession.release();
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent != null && intent.hasExtra("key_code")) {
+                      MainActivity.dispatchKeyFromService(intent.getStringExtra("key_code"));
                   }
-                  super.onDestroy();
+                  return START_STICKY;
               }
 
               @Override
               public IBinder onBind(Intent intent) {
-                  return null;
+                  return binder;
               }
           }
-          JAVA_EOF
+          EOF
 
-          cat << 'JAVA_EOF' > "$PKG_DIR/FolderScannerPlugin.java"
-          package com.local.yixin;
+      - name: Write MainActivity.java
+        run: |
+          mkdir -p android/app/src/main/java/com/yixin/repeater
+          cat <<'EOF' > android/app/src/main/java/com/yixin/repeater/MainActivity.java
+          package com.yixin.repeater;
 
-          import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.Context;
           import android.content.Intent;
+          import android.content.ServiceConnection;
           import android.net.Uri;
-          import androidx.activity.result.ActivityResult;
-          import androidx.documentfile.provider.DocumentFile;
-          import com.getcapacitor.JSArray;
-          import com.getcapacitor.JSObject;
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.ActivityCallback;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-          import java.io.File;
-          import java.io.FileOutputStream;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.util.ArrayList;
-          import java.util.Arrays;
-          import java.util.Comparator;
-          import java.util.HashSet;
-          import java.util.List;
-          import java.util.Locale;
-          import java.util.Set;
-
-          @CapacitorPlugin(name = "FolderScanner")
-          public class FolderScannerPlugin extends Plugin {
-              private static final Set<String> AUDIO_EXTS = new HashSet<>(Arrays.asList(
-                      "mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "mp4", "mkv", "webm", "mov", "m4v"
-              ));
-              private static final Set<String> SUB_EXTS = new HashSet<>(Arrays.asList(
-                      "srt", "lrc", "vtt", "txt", "ass"
-              ));
-
-              private static class ScannedFile {
-                  final DocumentFile file;
-                  final String relDir;
-                  final String name;
-                  ScannedFile(DocumentFile file, String relDir, String name) {
-                      this.file = file;
-                      this.relDir = relDir;
-                      this.name = name;
-                  }
-              }
-
-              @PluginMethod
-              public void pickAndScan(PluginCall call) {
-                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                  intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                          | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                          | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                  startActivityForResult(call, intent, "onFolderPicked");
-              }
-
-              @ActivityCallback
-              private void onFolderPicked(PluginCall call, ActivityResult result) {
-                  if (call == null) return;
-                  if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-                      call.reject("CANCELLED");
-                      return;
-                  }
-                  Uri treeUri = result.getData().getData();
-                  if (treeUri == null) {
-                      call.reject("NO_URI");
-                      return;
-                  }
-
-                  final int takeFlags = result.getData().getFlags()
-                          & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                  try {
-                      getContext().getContentResolver().takePersistableUriPermission(
-                              treeUri,
-                              takeFlags != 0 ? takeFlags : Intent.FLAG_GRANT_READ_URI_PERMISSION
-                      );
-                  } catch (SecurityException ignored) {
-                  }
-
-                  DocumentFile root = DocumentFile.fromTreeUri(getContext(), treeUri);
-                  if (root == null) {
-                      call.reject("INVALID_ROOT");
-                      return;
-                  }
-
-                  List<ScannedFile> allFiles = new ArrayList<>();
-                  collectFiles(root, "", allFiles);
-
-                  Set<String> subKeys = new HashSet<>();
-                  for (ScannedFile sf : allFiles) {
-                      int dot = sf.name.lastIndexOf('.');
-                      if (dot <= 0) continue;
-                      String ext = sf.name.substring(dot + 1).toLowerCase(Locale.ROOT);
-                      if (SUB_EXTS.contains(ext)) {
-                          String base = sf.name.substring(0, dot).toLowerCase(Locale.ROOT);
-                          String key = sf.relDir.isEmpty() ? base : (sf.relDir.toLowerCase(Locale.ROOT) + "/" + base);
-                          subKeys.add(key);
-                      }
-                  }
-
-                  List<JSObject> items = new ArrayList<>();
-                  for (ScannedFile sf : allFiles) {
-                      int dot = sf.name.lastIndexOf('.');
-                      if (dot <= 0) continue;
-                      String base = sf.name.substring(0, dot).toLowerCase(Locale.ROOT);
-                      String ext = sf.name.substring(dot + 1).toLowerCase(Locale.ROOT);
-                      if (AUDIO_EXTS.contains(ext)) {
-                          String key = sf.relDir.isEmpty() ? base : (sf.relDir.toLowerCase(Locale.ROOT) + "/" + base);
-                          JSObject obj = new JSObject();
-                          obj.put("name", sf.name);
-                          obj.put("relDir", sf.relDir);
-                          obj.put("uri", sf.file.getUri().toString());
-                          obj.put("hasSubtitle", subKeys.contains(key));
-                          items.add(obj);
-                      }
-                  }
-
-                  items.sort(Comparator.comparing(o ->
-                          (o.getString("relDir", "") + "/" + o.getString("name", "")).toLowerCase(Locale.ROOT)));
-
-                  JSArray arr = new JSArray();
-                  for (JSObject item : items) arr.put(item);
-
-                  JSObject ret = new JSObject();
-                  ret.put("treeUri", treeUri.toString());
-                  ret.put("folderName", root.getName() != null ? root.getName() : "");
-                  ret.put("items", arr);
-                  call.resolve(ret);
-              }
-
-              @PluginMethod
-              public void preparePlayableUri(PluginCall call) {
-                  String uriStr = call.getString("uri");
-                  String name = call.getString("name", "media.bin");
-                  if (uriStr == null || uriStr.isEmpty()) {
-                      call.reject("NO_URI");
-                      return;
-                  }
-                  try {
-                      Uri srcUri = Uri.parse(uriStr);
-                      File cacheDir = new File(getContext().getCacheDir(), "yixin_media");
-                      if (!cacheDir.exists()) cacheDir.mkdirs();
-                      String safeName = Math.abs(uriStr.hashCode()) + "_" + name.replaceAll("[^a-zA-Z0-9._-]", "_");
-                      File outFile = new File(cacheDir, safeName);
-                      if (!outFile.exists() || outFile.length() == 0) {
-                          try (InputStream in = getContext().getContentResolver().openInputStream(srcUri);
-                               OutputStream out = new FileOutputStream(outFile)) {
-                              if (in == null) {
-                                  call.reject("OPEN_FAILED");
-                                  return;
-                              }
-                              byte[] buf = new byte[65536];
-                              int n;
-                              while ((n = in.read(buf)) != -1) {
-                                  out.write(buf, 0, n);
-                              }
-                              out.flush();
-                          }
-                      }
-                      JSObject ret = new JSObject();
-                      ret.put("fileUrl", Uri.fromFile(outFile).toString());
-                      call.resolve(ret);
-                  } catch (Exception e) {
-                      call.reject("COPY_FAILED: " + e.getMessage());
-                  }
-              }
-
-              private void collectFiles(DocumentFile dir, String relDir, List<ScannedFile> out) {
-                  DocumentFile[] children = dir.listFiles();
-                  if (children == null) return;
-                  for (DocumentFile child : children) {
-                      String name = child.getName();
-                      if (name == null) continue;
-                      String nextRel = relDir.isEmpty() ? name : (relDir + "/" + name);
-                      if (child.isDirectory()) {
-                          collectFiles(child, nextRel, out);
-                      } else if (child.isFile()) {
-                          out.add(new ScannedFile(child, relDir, name));
-                      }
-                  }
-              }
-          }
-          JAVA_EOF
-
-          cat << 'JAVA_EOF' > "$PKG_DIR/MainActivity.java"
-          package com.local.yixin;
-
-          import android.Manifest;
-          import android.content.Intent;
-          import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
-          import androidx.core.app.ActivityCompat;
-          import androidx.core.content.ContextCompat;
+
+          import androidx.documentfile.provider.DocumentFile;
+
           import com.getcapacitor.BridgeActivity;
+          import com.sun.net.httpserver.HttpServer;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
           import java.lang.ref.WeakReference;
+          import java.net.InetSocketAddress;
+          import java.net.URLDecoder;
+          import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
+          import java.util.HashMap;
           import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.UUID;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           public class MainActivity extends BridgeActivity {
-              private static WeakReference<MainActivity> instanceRef = new WeakReference<>(null);
+              private static final int REQ_PICK_FOLDER = 2001;
+              private static final long SAME_KEY_DEDUP_MS = 280L;
+
+              private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
               private static final List<String> pendingKeys = new ArrayList<>();
 
-              public class AndroidBridge {
-                  @JavascriptInterface
-                  public void setPlaybackState(boolean playing, String title, String text) {
-                      runOnUiThread(() -> startPlaybackService(title, text, playing));
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private final ExecutorService ioPool = Executors.newCachedThreadPool();
+              private final Map<String, Long> lastKeyTs = new HashMap<>();
+              private final ConcurrentHashMap<String, File> servedFiles = new ConcurrentHashMap<>();
+
+              private PlaybackForegroundService mediaService;
+              private boolean bound = false;
+              private HttpServer localServer;
+              private int localPort = 0;
+
+              private final ServiceConnection serviceConn = new ServiceConnection() {
+                  @Override
+                  public void onServiceConnected(ComponentName name, IBinder binder) {
+                      PlaybackForegroundService.LocalBinder b = (PlaybackForegroundService.LocalBinder) binder;
+                      mediaService = b.getService();
+                      bound = true;
+                      mediaService.attachActivity(MainActivity.this);
+                  }
+
+                  @Override
+                  public void onServiceDisconnected(ComponentName name) {
+                      bound = false;
+                      mediaService = null;
+                  }
+              };
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  activeInstance = new WeakReference<>(this);
+                  startLocalFileServer();
+                  registerNativeBridge();
+                  startAndBindService();
+              }
+
+              private void registerNativeBridge() {
+                  mainHandler.post(() -> {
+                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                      if (webView != null) {
+                          webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
+                          flushPendingKeys(webView);
+                      }
+                  });
+              }
+
+              private void startAndBindService() {
+                  Intent intent = new Intent(this, PlaybackForegroundService.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      startForegroundService(intent);
+                  } else {
+                      startService(intent);
+                  }
+                  bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
+              }
+
+              private void startLocalFileServer() {
+                  if (localServer != null) return;
+                  try {
+                      localServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                      localServer.createContext("/media/", exchange -> {
+                          String rawPath = exchange.getRequestURI().getRawPath();
+                          String id = URLDecoder.decode(rawPath.replace("/media/", ""), StandardCharsets.UTF_8.name());
+                          File file = servedFiles.get(id);
+                          if (file == null || !file.exists()) {
+                              exchange.sendResponseHeaders(404, -1);
+                              exchange.close();
+                              return;
+                          }
+                          exchange.getResponseHeaders().set("Content-Type", guessMime(file.getName()));
+                          exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                          exchange.sendResponseHeaders(200, file.length());
+                          try (InputStream in = new FileInputStream(file);
+                               OutputStream out = exchange.getResponseBody()) {
+                              byte[] buf = new byte[65536];
+                              int n;
+                              while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                          }
+                      });
+                      localServer.start();
+                      localPort = localServer.getAddress().getPort();
+                  } catch (Exception ignored) {
+                      localPort = 0;
                   }
               }
 
-              public static void dispatchKeyFromService(String code) {
-                  if (code == null) return;
-                  MainActivity act = instanceRef.get();
-                  if (act != null && act.getBridge() != null && act.getBridge().getWebView() != null) {
-                      act.sendKeyToWeb(code);
-                  } else {
-                      synchronized (pendingKeys) {
-                          pendingKeys.add(code);
+              private String guessMime(String name) {
+                  String l = name.toLowerCase(Locale.ROOT);
+                  if (l.endsWith(".mp3")) return "audio/mpeg";
+                  if (l.endsWith(".m4a")) return "audio/mp4";
+                  if (l.endsWith(".wav")) return "audio/wav";
+                  if (l.endsWith(".ogg") || l.endsWith(".opus")) return "audio/ogg";
+                  if (l.endsWith(".flac")) return "audio/flac";
+                  if (l.endsWith(".mp4") || l.endsWith(".m4v")) return "video/mp4";
+                  if (l.endsWith(".webm")) return "video/webm";
+                  if (l.endsWith(".srt") || l.endsWith(".vtt") || l.endsWith(".lrc") || l.endsWith(".txt")) {
+                      return "text/plain; charset=utf-8";
+                  }
+                  return "application/octet-stream";
+              }
+
+              public void openFolderPickerNative() {
+                  mainHandler.post(() -> {
+                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                      intent.addFlags(
+                              Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                      | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                      );
+                      startActivityForResult(intent, REQ_PICK_FOLDER);
+                  });
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK && data != null) {
+                      Uri treeUri = data.getData();
+                      if (treeUri == null) return;
+                      try {
+                          final int takeFlags = data.getFlags()
+                                  & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                          getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                      } catch (Exception ignored) {}
+                      ioPool.execute(() -> collectAndSendTree(treeUri));
+                  }
+              }
+
+              private void collectAndSendTree(Uri treeUri) {
+                  try {
+                      DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
+                      if (root == null || !root.isDirectory()) return;
+                      String folderName = root.getName();
+                      if (folderName == null || folderName.trim().isEmpty()) folderName = "导入文件夹";
+
+                      File cacheRoot = new File(getCacheDir(), "picked_trees/" + UUID.randomUUID());
+                      if (!cacheRoot.exists()) cacheRoot.mkdirs();
+
+                      JSONArray arr = new JSONArray();
+                      collectRecursive(root, "", cacheRoot, arr);
+
+                      final String finalFolderName = folderName;
+                      final String jsonStr = arr.toString();
+                      mainHandler.post(() -> {
+                          WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                          if (webView != null) {
+                              String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
+                                      + JSONObject.quote(finalFolderName) + ","
+                                      + JSONObject.quote(jsonStr) + ");";
+                              webView.evaluateJavascript(js, null);
+                          }
+                      });
+                  } catch (Exception ignored) {}
+              }
+
+              private void collectRecursive(DocumentFile dir, String relPrefix, File cacheRoot, JSONArray out) {
+                  DocumentFile[] children = dir.listFiles();
+                  if (children == null) return;
+                  for (DocumentFile child : children) {
+                      if (child == null || child.getName() == null) continue;
+                      String name = child.getName();
+                      String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
+                      if (child.isDirectory()) {
+                          collectRecursive(child, relPath, cacheRoot, out);
+                      } else if (child.isFile()) {
+                          if (child.length() <= 0L) continue;
+                          if (!isSupportedMediaOrSub(name)) continue;
+                          try {
+                              String id = UUID.randomUUID().toString();
+                              File target = new File(cacheRoot, id + "_" + name.replaceAll("[/\\\\]", "_"));
+                              try (InputStream in = getContentResolver().openInputStream(child.getUri());
+                                   OutputStream os = new FileOutputStream(target)) {
+                                  if (in == null) continue;
+                                  byte[] buf = new byte[65536];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                              }
+                              if (!target.exists() || target.length() <= 0L) continue;
+                              servedFiles.put(id, target);
+                              String url = localPort > 0
+                                      ? "http://127.0.0.1:" + localPort + "/media/" + Uri.encode(id)
+                                      : Uri.fromFile(target).toString();
+                              JSONObject obj = new JSONObject();
+                              obj.put("name", name);
+                              obj.put("relPath", relPath);
+                              obj.put("mime", guessMime(name));
+                              obj.put("url", url);
+                              out.put(obj);
+                          } catch (Exception ignored) {}
                       }
                   }
               }
 
-              private void flushPendingKeys() {
+              private boolean isSupportedMediaOrSub(String name) {
+                  String l = name.toLowerCase(Locale.ROOT);
+                  return l.matches(".*\\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mkv|webm|mov|m4v|srt|lrc|vtt|txt)$");
+              }
+
+              public static void dispatchKeyFromService(String code) {
+                  if (code == null || code.isEmpty()) return;
+                  MainActivity act = activeInstance.get();
+                  if (act != null) act.sendKeyToWeb(code);
+                  else {
+                      synchronized (pendingKeys) { pendingKeys.add(code); }
+                  }
+              }
+
+              private void sendKeyToWeb(String code) {
+                  long now = android.os.SystemClock.uptimeMillis();
+                  Long prev = lastKeyTs.get(code);
+                  if (prev != null && (now - prev) < SAME_KEY_DEDUP_MS) return;
+                  lastKeyTs.put(code, now);
+
+                  mainHandler.post(() -> {
+                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                      if (webView == null) {
+                          synchronized (pendingKeys) { pendingKeys.add(code); }
+                          return;
+                      }
+                      String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:"
+                              + JSONObject.quote(code) + "}));";
+                      webView.evaluateJavascript(js, null);
+                  });
+              }
+
+              private void flushPendingKeys(WebView webView) {
                   List<String> copy;
                   synchronized (pendingKeys) {
                       if (pendingKeys.isEmpty()) return;
@@ -468,138 +431,71 @@ jobs:
                       pendingKeys.clear();
                   }
                   for (String code : copy) {
-                      sendKeyToWeb(code);
+                      String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:"
+                              + JSONObject.quote(code) + "}));";
+                      webView.evaluateJavascript(js, null);
                   }
-              }
-
-              private void sendKeyToWeb(String code) {
-                  runOnUiThread(() -> {
-                      if (getBridge() != null && getBridge().getWebView() != null) {
-                          WebView wv = getBridge().getWebView();
-                          String js = "window.dispatchEvent(new CustomEvent('yixin-media-key',{detail:{code:'" + code + "'}}));";
-                          wv.evaluateJavascript(js, null);
-                      }
-                  });
-              }
-
-              @Override
-              public void onCreate(Bundle savedInstanceState) {
-                  registerPlugin(FolderScannerPlugin.class);
-                  super.onCreate(savedInstanceState);
-                  instanceRef = new WeakReference<>(this);
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                              != PackageManager.PERMISSION_GRANTED) {
-                          ActivityCompat.requestPermissions(this,
-                                  new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2001);
-                      }
-                  }
-                  if (getBridge() != null && getBridge().getWebView() != null) {
-                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
-                  }
-              }
-
-              public void startPlaybackService(String title, String text, boolean playing) {
-                  Intent i = new Intent(this, PlaybackForegroundService.class);
-                  i.setAction(PlaybackForegroundService.ACTION_SYNC);
-                  i.putExtra("title", title);
-                  i.putExtra("text", text);
-                  i.putExtra("playing", playing);
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      startForegroundService(i);
-                  } else {
-                      startService(i);
-                  }
-              }
-
-              @Override
-              public void onStart() {
-                  super.onStart();
-                  instanceRef = new WeakReference<>(this);
-                  if (getBridge() != null && getBridge().getWebView() != null) {
-                      getBridge().getWebView().addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
-                  }
-                  startPlaybackService("听力复读机", "后台保活中", false);
-                  flushPendingKeys();
-              }
-
-              @Override
-              public void onResume() {
-                  super.onResume();
-                  instanceRef = new WeakReference<>(this);
-                  flushPendingKeys();
-              }
-
-              @Override
-              public void onDestroy() {
-                  if (instanceRef.get() == this) {
-                      instanceRef.clear();
-                  }
-                  super.onDestroy();
               }
 
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
-                  int kc = event.getKeyCode();
-                  String mapped = null;
-                  if (kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                          || kc == KeyEvent.KEYCODE_HEADSETHOOK
-                          || kc == KeyEvent.KEYCODE_MEDIA_PLAY
-                          || kc == KeyEvent.KEYCODE_MEDIA_PAUSE) {
-                      mapped = "MediaPlayPause";
-                  } else if (kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
-                      mapped = "MediaTrackPrevious";
-                  } else if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
-                      mapped = "MediaTrackNext";
-                  }
-                  if (mapped != null) {
-                      if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                  if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                      String mapped = mapKeyCode(event.getKeyCode());
+                      if (mapped != null) {
                           sendKeyToWeb(mapped);
+                          return true;
                       }
-                      return true;
                   }
                   return super.dispatchKeyEvent(event);
               }
+
+              private String mapKeyCode(int keyCode) {
+                  switch (keyCode) {
+                      case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
+                      case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
+                      case KeyEvent.KEYCODE_MEDIA_PAUSE: return "MediaPause";
+                      case KeyEvent.KEYCODE_MEDIA_PREVIOUS: return "MediaTrackPrevious";
+                      case KeyEvent.KEYCODE_MEDIA_NEXT: return "MediaTrackNext";
+                      case KeyEvent.KEYCODE_VOLUME_UP: return "VolumeUp";
+                      case KeyEvent.KEYCODE_VOLUME_DOWN: return "VolumeDown";
+                      default: return null;
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (bound) { unbindService(serviceConn); bound = false; }
+                  if (localServer != null) { localServer.stop(0); localServer = null; }
+                  ioPool.shutdownNow();
+                  super.onDestroy();
+              }
+
+              public static class NativeBridge {
+                  private final MainActivity activity;
+                  NativeBridge(MainActivity activity) { this.activity = activity; }
+
+                  @JavascriptInterface
+                  public void pickFolder() { activity.openFolderPickerNative(); }
+
+                  @JavascriptInterface
+                  public void setPlaybackState(boolean playing, String title, String artist) {
+                      if (activity.bound && activity.mediaService != null) {
+                          activity.mediaService.updateState(playing, title, artist);
+                      }
+                  }
+              }
           }
-          JAVA_EOF
+          EOF
 
-          python3 - << 'PYEOF'
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          if manifest_path.exists():
-              ns = "http://schemas.android.com/apk/res/android"
-              ET.register_namespace("android", ns)
-              tree = ET.parse(manifest_path)
-              root = tree.getroot()
-              perms = [
-                  "android.permission.WAKE_LOCK",
-                  "android.permission.FOREGROUND_SERVICE",
-                  "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-                  "android.permission.POST_NOTIFICATIONS",
-              ]
-              existing = {el.attrib.get(f"{{{ns}}}name") for el in root.findall("uses-permission")}
-              for p in perms:
-                  if p not in existing:
-                      root.insert(0, ET.Element("uses-permission", {f"{{{ns}}}name": p}))
-              app = root.find("application")
-              if app is not None:
-                  svc_name = "com.local.yixin.PlaybackForegroundService"
-                  if not any(el.attrib.get(f"{{{ns}}}name") == svc_name for el in app.findall("service")):
-                      ET.SubElement(app, "service", {
-                          f"{{{ns}}}name": svc_name,
-                          f"{{{ns}}}exported": "false",
-                          f"{{{ns}}}foregroundServiceType": "mediaPlayback",
-                      })
-              tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          PYEOF
+      - name: Sync Capacitor Android
+        run: npx cap sync android
 
       - name: Build Debug APK
-        working-directory: android
-        run: ./gradlew assembleDebug
+        run: |
+          cd android
+          ./gradlew assembleDebug
 
-      - name: Upload APK artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: yixin-repeater-debug-apk
