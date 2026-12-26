@@ -942,4 +942,119 @@
       } catch {}
     }
 
-    let lastSave
+    let lastSaveTs = 0;
+    player.ontimeupdate = () => {
+      const cur = player.currentTime || 0;
+      timeDisplay.textContent = `${fmt(cur)} / ${fmt(player.duration || 0)}`;
+      drawWave();
+      if (repeatSentence) {
+        const cs = sentences[idx];
+        if (cs && isFinite(cs.start) && isFinite(cs.end) && cs.end < 9000 && Date.now() > seekLockUntil) {
+          const stopAt = Math.max(cs.start + 0.15, cs.end - (timingCfg.endPad || 0));
+          const restartAt = Math.max(0, cs.start - (timingCfg.startPad || 0));
+          if (cur >= stopAt || cur < restartAt - 0.25) {
+            seekLockUntil = Date.now() + 240;
+            player.currentTime = restartAt;
+          }
+        }
+      } else if (hasSubtitles) {
+        const f = sentences.findIndex(s => cur >= s.start && cur < s.end);
+        if (f !== -1 && f !== idx) { idx = f; subOverlay.textContent = sentences[f].text; renderList(); updateMediaSession(); }
+      }
+      const now = Date.now();
+      if (now - lastSaveTs > 3000) { lastSaveTs = now; saveProgressNow(); persistAll(); }
+    };
+
+    let lastRawCode = '', lastRawTs = 0;
+    let tapTimer = null, lastCode = '', tapCount = 0;
+    function dispatchMediaKey(code) {
+      let norm = (code === 'MediaPlay' || code === 'MediaPause') ? 'MediaPlayPause' : code;
+      if (norm === 'ScrollUp') norm = 'MediaTrackPrevious';
+      if (norm === 'ScrollDown') norm = 'MediaTrackNext';
+      const now = Date.now();
+      if (norm === lastRawCode && (now - lastRawTs) < 280) { lastRawTs = now; return; }
+      lastRawCode = norm; lastRawTs = now;
+      if (norm === lastCode && tapTimer) tapCount++;
+      else { clearTimeout(tapTimer); lastCode = norm; tapCount = 1; }
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(() => {
+        if (norm === 'MediaPlayPause') {
+          if (tapCount >= 4) toggleAutoFeaturesByRemote();
+          else if (tapCount === 2) toggleRepeatSentence();
+          else togglePlay();
+        } else if (norm === 'MediaTrackPrevious' || norm === 'VolumeDown') {
+          if (tapCount >= 4) switchTrackByRemote(-1);
+          else if (tapCount === 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(-1);
+          else if (hasSubtitles) prevSentence();
+          else seekRelative(-10);
+        } else if (norm === 'MediaTrackNext' || norm === 'VolumeUp') {
+          if (tapCount >= 4) switchTrackByRemote(1);
+          else if (tapCount === 3) setSpeed(1);
+          else if (tapCount === 2) stepSpeed(1);
+          else if (hasSubtitles) nextSentence();
+          else seekRelative(10);
+        }
+        tapTimer = null; lastCode = ''; tapCount = 0;
+      }, 560);
+    }
+
+    function updateMediaSession() {
+      const curTrack = playlists[currentListName]?.tracks[trackIdx];
+      const s = sentences[idx];
+      const title = hasSubtitles && s ? `#${idx+1} ${s.text}` : (curTrack ? curTrack.name : '听力复读机');
+      const modeText = trackLoopMode === 'single' ? ' · 单篇循环' : '';
+      const artist = `${currentListName || '本地'} · ${player.playbackRate}x${modeText}${repeatSentence ? ' · 单句重复' : ''}`;
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album: repeatSentence ? '单句重复中' : '听力复读机' });
+        navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
+        const safeSet = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch {} };
+        safeSet('play', () => { ensureKeepAlive(); dispatchMediaKey('MediaPlayPause'); });
+        safeSet('pause', () => dispatchMediaKey('MediaPlayPause'));
+        safeSet('stop', () => { if (!player.paused) player.pause(); });
+        safeSet('previoustrack', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('nexttrack', () => dispatchMediaKey('MediaTrackNext'));
+        safeSet('seekbackward', () => dispatchMediaKey('MediaTrackPrevious'));
+        safeSet('seekforward', () => dispatchMediaKey('MediaTrackNext'));
+      }
+      try { if (window.AndroidBridge?.setPlaybackState) window.AndroidBridge.setPlaybackState(!player.paused, title, artist); } catch {}
+    }
+
+    window.addEventListener('yixin-media-key', (e) => {
+      let detail = e?.detail;
+      if (typeof detail === 'string') { try { detail = JSON.parse(detail); } catch {} }
+      const code = detail?.code || detail;
+      if (code) dispatchMediaKey(String(code));
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { saveProgressNow(); persistAll(); ensureKeepAlive(); }
+      else { ensureKeepAlive(); }
+      updateMediaSession();
+    });
+    window.addEventListener('focus', () => { ensureKeepAlive(); updateMediaSession(); });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.repeat) return;
+      const code = e.code || e.key;
+      if (code === 'MediaPlayPause' || e.keyCode === 179) { e.preventDefault(); dispatchMediaKey('MediaPlayPause'); }
+      else if (code === 'MediaTrackPrevious' || e.keyCode === 177) { e.preventDefault(); dispatchMediaKey('MediaTrackPrevious'); }
+      else if (code === 'MediaTrackNext' || e.keyCode === 176) { e.preventDefault(); dispatchMediaKey('MediaTrackNext'); }
+      else if (code === 'PageUp' || code === 'ArrowUp') { e.preventDefault(); dispatchMediaKey('ScrollUp'); }
+      else if (code === 'PageDown' || code === 'ArrowDown') { e.preventDefault(); dispatchMediaKey('ScrollDown'); }
+      else if (code === 'Space') { e.preventDefault(); togglePlay(); }
+      else if (code === 'ArrowLeft') prevSentence();
+      else if (code === 'ArrowRight') nextSentence();
+    });
+
+    loadSavedPlaylists().then(() => {
+      syncTrackModeUI();
+      syncMergeAndVadUI();
+      refreshListSelect();
+      renderList();
+      drawWave();
+      updateMediaSession();
+    });
+  </script>
+</body>
+</html>
