@@ -642,10 +642,18 @@ jobs:
           }
           EOF
 
-      - name: Sync Capacitor Android
+      - name: Sync Capacitor Android & patch plugins manifest
         run: |
           npx cap sync android
-          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json 2>/dev/null || true
+          cat <<'EOF' > android/app/src/main/assets/capacitor.plugins.json
+          [
+            {
+              "pkg": "FolderPicker",
+              "classpath": "com.yixin.repeater.FolderPickerPlugin"
+            }
+          ]
+          EOF
+          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json
 
       - name: Build Debug APK
         run: |
