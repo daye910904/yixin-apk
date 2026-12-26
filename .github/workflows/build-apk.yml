@@ -204,7 +204,7 @@ jobs:
                                               | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                                               | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                               );
-                              activity.startActivity(intent);
+                              activity.startActivityForResult(intent, MainActivity.REQUEST_CODE_PICK_FOLDER);
                           } catch (Exception ignored) {}
                       });
                       call.resolve();
@@ -270,6 +270,7 @@ jobs:
           import java.util.concurrent.Executors;
 
           public class MainActivity extends BridgeActivity {
+              public static final int REQUEST_CODE_PICK_FOLDER = 9104;
               private static final long SAME_KEY_DEDUP_MS = 280L;
 
               private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
@@ -293,27 +294,12 @@ jobs:
 
               private volatile String lastStatusMsg = "";
               private volatile String lastStatusLevel = "";
+              private volatile String pendingFolderName = null;
+              private volatile String pendingFolderJson = null;
 
               private final ActivityResultLauncher<Intent> folderLauncher = registerForActivityResult(
                       new ActivityResultContracts.StartActivityForResult(),
-                      result -> {
-                          if (result.getResultCode() == RESULT_OK && result.getData() != null) {
-                              Uri treeUri = result.getData().getData();
-                              if (treeUri == null) {
-                                  notifyWebStatus("未获取到目录 URI", "err");
-                                  return;
-                              }
-                              try {
-                                  final int takeFlags = result.getData().getFlags()
-                                          & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                                  getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                              } catch (Exception ignored) {}
-                              notifyWebStatus("已授权目录，开始扫描...", "");
-                              handlePickedTreeUri(treeUri);
-                          } else {
-                              notifyWebStatus("目录选择已取消 (code=" + result.getResultCode() + ")", "err");
-                          }
-                      }
+                      result -> handleFolderActivityResult(result.getResultCode(), result.getData())
               );
 
               private final ServiceConnection serviceConn = new ServiceConnection() {
@@ -349,7 +335,36 @@ jobs:
                   activeInstance = new WeakReference<>(this);
                   registerNativeBridgeNow();
                   if (!lastStatusMsg.isEmpty()) {
-                      mainHandler.postDelayed(() -> notifyWebStatus(lastStatusMsg, lastStatusLevel), 500);
+                      mainHandler.postDelayed(() -> notifyWebStatus(lastStatusMsg, lastStatusLevel), 400);
+                  }
+                  flushPendingFolderToWeb();
+              }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQUEST_CODE_PICK_FOLDER) {
+                      handleFolderActivityResult(resultCode, data);
+                  }
+              }
+
+              private void handleFolderActivityResult(int resultCode, Intent data) {
+                  if (resultCode == RESULT_OK && data != null) {
+                      Uri treeUri = data.getData();
+                      if (treeUri == null) {
+                          notifyWebStatus("未获取到目录 URI", "err");
+                          return;
+                      }
+                      try {
+                          final int takeFlags = data.getFlags()
+                                  & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                          getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                      } catch (Exception ignored) {}
+                      notifyWebStatus("已授权目录，开始扫描...", "");
+                      handlePickedTreeUri(treeUri);
+                  } else {
+                      notifyWebStatus("目录选择已取消 (code=" + resultCode + ")", "err");
                   }
               }
 
@@ -364,6 +379,20 @@ jobs:
                                   + JSONObject.quote(msg) + "," + JSONObject.quote(lastStatusLevel) + ");";
                           webView.evaluateJavascript(js, null);
                       }
+                  });
+              }
+
+              private void flushPendingFolderToWeb() {
+                  String name = pendingFolderName;
+                  String json = pendingFolderJson;
+                  if (name == null || json == null) return;
+                  runOnUiThread(() -> {
+                      WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                      if (webView == null) return;
+                      String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
+                              + JSONObject.quote(name) + ","
+                              + JSONObject.quote(json) + ");";
+                      webView.evaluateJavascript(js, null);
                   });
               }
 
@@ -530,6 +559,8 @@ jobs:
                       final String finalFolderName = folderName;
                       final String jsonStr = arr.toString();
                       final int count = arr.length();
+                      pendingFolderName = finalFolderName;
+                      pendingFolderJson = jsonStr;
                       runOnUiThread(() -> {
                           Toast.makeText(this, "已扫描 " + count + " 个文件，正在生成列表...", Toast.LENGTH_SHORT).show();
                           WebView webView = getBridge() != null ? getBridge().getWebView() : null;
@@ -539,7 +570,7 @@ jobs:
                                       + JSONObject.quote(jsonStr) + ");";
                               webView.evaluateJavascript(js, null);
                           } else {
-                              notifyWebStatus("WebView 为空，无法回传", "err");
+                              notifyWebStatus("WebView 为空，已缓存待恢复", "err");
                           }
                       });
                   } catch (Throwable t) {
@@ -674,6 +705,9 @@ jobs:
 
                   @JavascriptInterface
                   public void pickFolder() { activity.openFolderPickerNative(); }
+
+                  @JavascriptInterface
+                  public String getLastStatus() { return activity.lastStatusMsg; }
 
                   @JavascriptInterface
                   public void setPlaybackState(boolean playing, String title, String artist) {
