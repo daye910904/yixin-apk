@@ -50,6 +50,13 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
+      - name: Inspect Android namespace & applicationId
+        run: |
+          BUILD_GRADLE="android/app/build.gradle"
+          if [ -f "$BUILD_GRADLE" ]; then
+            grep -E "namespace|applicationId" "$BUILD_GRADLE" || true
+          fi
+
       - name: Ensure documentfile dependency & app_name
         run: |
           BUILD_GRADLE="android/app/build.gradle"
@@ -330,18 +337,18 @@ jobs:
                   super.onCreate(savedInstanceState);
                   activeInstance = new WeakReference<>(this);
                   startLocalFileServer();
-                  registerNativeBridge();
+                  registerNativeBridgeNow();
                   startAndBindService();
               }
 
               @Override
               public void onResume() {
                   super.onResume();
-                  registerNativeBridge();
+                  registerNativeBridgeNow();
               }
 
-              private void registerNativeBridge() {
-                  mainHandler.postDelayed(() -> {
+              private void registerNativeBridgeNow() {
+                  Runnable attach = () -> {
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                       if (webView == null) return;
                       if (!bridgeRegistered) {
@@ -349,7 +356,13 @@ jobs:
                           bridgeRegistered = true;
                       }
                       flushPendingKeys(webView);
-                  }, 300);
+                  };
+                  if (Looper.myLooper() == Looper.getMainLooper()) {
+                      attach.run();
+                  } else {
+                      mainHandler.post(attach);
+                  }
+                  mainHandler.postDelayed(attach, 350);
               }
 
               private void startAndBindService() {
@@ -630,7 +643,9 @@ jobs:
           EOF
 
       - name: Sync Capacitor Android
-        run: npx cap sync android
+        run: |
+          npx cap sync android
+          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json 2>/dev/null || true
 
       - name: Build Debug APK
         run: |
