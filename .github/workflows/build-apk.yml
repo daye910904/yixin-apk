@@ -190,6 +190,12 @@ jobs:
                       return;
                   }
                   activity.runOnUiThread(() -> {
+                      if (activity instanceof MainActivity) {
+                          Toast.makeText(activity, "调用 MainActivity 目录选择器...", Toast.LENGTH_SHORT).show();
+                          ((MainActivity) activity).openFolderPickerNative();
+                          call.resolve();
+                          return;
+                      }
                       Toast.makeText(activity, "正在打开目录授权页...", Toast.LENGTH_SHORT).show();
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                       intent.addFlags(
@@ -204,12 +210,15 @@ jobs:
               @ActivityCallback
               private void onFolderResult(PluginCall call, ActivityResult result) {
                   if (call == null) return;
+                  Activity activity = getActivity();
                   if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+                      if (activity != null) Toast.makeText(activity, "目录选择已取消", Toast.LENGTH_SHORT).show();
                       call.reject("Cancelled");
                       return;
                   }
                   Uri treeUri = result.getData().getData();
                   if (treeUri == null) {
+                      if (activity != null) Toast.makeText(activity, "未获取到目录 URI", Toast.LENGTH_SHORT).show();
                       call.reject("No URI");
                       return;
                   }
@@ -219,8 +228,8 @@ jobs:
                       getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
                   } catch (Exception ignored) {}
 
-                  Activity activity = getActivity();
                   if (activity instanceof MainActivity) {
+                      Toast.makeText(activity, "已授权目录，开始扫描...", Toast.LENGTH_SHORT).show();
                       ((MainActivity) activity).handlePickedTreeUri(treeUri);
                   }
                   call.resolve();
@@ -304,13 +313,19 @@ jobs:
                       result -> {
                           if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                               Uri treeUri = result.getData().getData();
-                              if (treeUri == null) return;
+                              if (treeUri == null) {
+                                  Toast.makeText(this, "未获取到目录 URI", Toast.LENGTH_SHORT).show();
+                                  return;
+                              }
                               try {
                                   final int takeFlags = result.getData().getFlags()
                                           & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                                   getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
                               } catch (Exception ignored) {}
+                              Toast.makeText(this, "已授权目录，开始扫描...", Toast.LENGTH_SHORT).show();
                               handlePickedTreeUri(treeUri);
+                          } else {
+                              Toast.makeText(this, "目录选择已取消 (code=" + result.getResultCode() + ")", Toast.LENGTH_SHORT).show();
                           }
                       }
               );
@@ -672,7 +687,7 @@ jobs:
             }
           ]
           EOF
-          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json android/app/build/outputs/apk/debug/app-debug.apk 2>/dev/null || true
+          ls -la android/app/src/main/assets/capacitor.config.json android/app/src/main/assets/capacitor.plugins.json
 
       - name: Build Debug APK
         run: |
