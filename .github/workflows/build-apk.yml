@@ -172,6 +172,7 @@ jobs:
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
+          import android.widget.Toast;
 
           import androidx.documentfile.provider.DocumentFile;
 
@@ -217,6 +218,7 @@ jobs:
 
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
+              private boolean bridgeRegistered = false;
               private ServerSocket serverSocket;
               private volatile boolean serverRunning = false;
               private int localPort = 0;
@@ -246,11 +248,18 @@ jobs:
                   startAndBindService();
               }
 
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  registerNativeBridge();
+              }
+
               private void registerNativeBridge() {
                   mainHandler.post(() -> {
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView != null) {
+                      if (webView != null && !bridgeRegistered) {
                           webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
+                          bridgeRegistered = true;
                           flushPendingKeys(webView);
                       }
                   });
@@ -343,6 +352,7 @@ jobs:
 
               public void openFolderPickerNative() {
                   mainHandler.post(() -> {
+                      Toast.makeText(this, "正在打开系统目录选择器...", Toast.LENGTH_SHORT).show();
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                       intent.addFlags(
                               Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -364,6 +374,7 @@ jobs:
                                   & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                           getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
                       } catch (Exception ignored) {}
+                      Toast.makeText(this, "正在扫描文件夹...", Toast.LENGTH_SHORT).show();
                       ioPool.execute(() -> collectAndSendTree(treeUri));
                   }
               }
@@ -383,7 +394,9 @@ jobs:
 
                       final String finalFolderName = folderName;
                       final String jsonStr = arr.toString();
+                      final int count = arr.length();
                       mainHandler.post(() -> {
+                          Toast.makeText(this, "已导入 " + count + " 个文件", Toast.LENGTH_SHORT).show();
                           WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                           if (webView != null) {
                               String js = "window.onNativeFolderPicked && window.onNativeFolderPicked("
@@ -392,7 +405,9 @@ jobs:
                               webView.evaluateJavascript(js, null);
                           }
                       });
-                  } catch (Exception ignored) {}
+                  } catch (Exception e) {
+                      mainHandler.post(() -> Toast.makeText(this, "读取失败: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                  }
               }
 
               private void collectRecursive(DocumentFile dir, String relPrefix, File cacheRoot, JSONArray out) {
