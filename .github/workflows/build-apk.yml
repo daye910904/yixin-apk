@@ -171,6 +171,8 @@ jobs:
           import android.os.Looper;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
           import android.webkit.WebView;
           import android.widget.Toast;
 
@@ -206,6 +208,7 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               private static final int REQ_PICK_FOLDER = 2001;
+              private static final int REQ_WEB_FILE_CHOOSER = 2002;
               private static final long SAME_KEY_DEDUP_MS = 280L;
 
               private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
@@ -219,6 +222,7 @@ jobs:
               private PlaybackForegroundService mediaService;
               private boolean bound = false;
               private boolean bridgeRegistered = false;
+              private ValueCallback<Uri[]> webFilePathCallback;
               private ServerSocket serverSocket;
               private volatile boolean serverRunning = false;
               private int localPort = 0;
@@ -244,24 +248,69 @@ jobs:
                   super.onCreate(savedInstanceState);
                   activeInstance = new WeakReference<>(this);
                   startLocalFileServer();
-                  registerNativeBridge();
+                  registerNativeBridgeAndChromeClient();
                   startAndBindService();
               }
 
               @Override
               public void onStart() {
                   super.onStart();
-                  registerNativeBridge();
+                  registerNativeBridgeAndChromeClient();
               }
 
-              private void registerNativeBridge() {
+              private void registerNativeBridgeAndChromeClient() {
                   mainHandler.post(() -> {
                       WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-                      if (webView != null && !bridgeRegistered) {
+                      if (webView == null) return;
+
+                      if (!bridgeRegistered) {
                           webView.addJavascriptInterface(new NativeBridge(this), "AndroidBridge");
                           bridgeRegistered = true;
                           flushPendingKeys(webView);
                       }
+
+                      WebChromeClient prevClient = getBridge().getWebChromeClient();
+                      webView.setWebChromeClient(new WebChromeClient() {
+                          @Override
+                          public boolean onShowFileChooser(
+                                  WebView view,
+                                  ValueCallback<Uri[]> filePathCallback,
+                                  FileChooserParams fileChooserParams
+                          ) {
+                              if (webFilePathCallback != null) {
+                                  webFilePathCallback.onReceiveValue(null);
+                              }
+                              webFilePathCallback = filePathCallback;
+
+                              Intent intent = null;
+                              try {
+                                  if (fileChooserParams != null) {
+                                      intent = fileChooserParams.createIntent();
+                                      if (fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                                          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                                      }
+                                  }
+                              } catch (Exception ignored) {}
+
+                              if (intent == null) {
+                                  intent = new Intent(Intent.ACTION_GET_CONTENT);
+                                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                  intent.setType("*/*");
+                                  intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                              }
+
+                              try {
+                                  startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_WEB_FILE_CHOOSER);
+                                  return true;
+                              } catch (Exception e) {
+                                  webFilePathCallback = null;
+                                  if (prevClient != null) {
+                                      return prevClient.onShowFileChooser(view, filePathCallback, fileChooserParams);
+                                  }
+                                  return false;
+                              }
+                          }
+                      });
                   });
               }
 
@@ -352,20 +401,44 @@ jobs:
 
               public void openFolderPickerNative() {
                   mainHandler.post(() -> {
-                      Toast.makeText(this, "正在打开系统目录选择器...", Toast.LENGTH_SHORT).show();
-                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                      intent.addFlags(
-                              Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                                      | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                      );
-                      startActivityForResult(intent, REQ_PICK_FOLDER);
+                      try {
+                          Toast.makeText(this, "正在打开系统目录选择器...", Toast.LENGTH_SHORT).show();
+                          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                          intent.addFlags(
+                                  Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                          | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                          | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                          );
+                          startActivityForResult(intent, REQ_PICK_FOLDER);
+                      } catch (Exception e) {
+                          Toast.makeText(this, "无法打开目录选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                      }
                   });
               }
 
               @Override
               protected void onActivityResult(int requestCode, int resultCode, Intent data) {
                   super.onActivityResult(requestCode, resultCode, data);
+
+                  if (requestCode == REQ_WEB_FILE_CHOOSER) {
+                      if (webFilePathCallback == null) return;
+                      Uri[] results = null;
+                      if (resultCode == RESULT_OK && data != null) {
+                          if (data.getClipData() != null) {
+                              int count = data.getClipData().getItemCount();
+                              results = new Uri[count];
+                              for (int i = 0; i < count; i++) {
+                                  results[i] = data.getClipData().getItemAt(i).getUri();
+                              }
+                          } else if (data.getData() != null) {
+                              results = new Uri[]{ data.getData() };
+                          }
+                      }
+                      webFilePathCallback.onReceiveValue(results);
+                      webFilePathCallback = null;
+                      return;
+                  }
+
                   if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK && data != null) {
                       Uri treeUri = data.getData();
                       if (treeUri == null) return;
@@ -521,6 +594,10 @@ jobs:
 
               @Override
               public void onDestroy() {
+                  if (webFilePathCallback != null) {
+                      webFilePathCallback.onReceiveValue(null);
+                      webFilePathCallback = null;
+                  }
                   if (bound) { unbindService(serviceConn); bound = false; }
                   serverRunning = false;
                   if (serverSocket != null) {
