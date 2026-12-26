@@ -207,9 +207,20 @@
     const fmt = (s) => !isFinite(s) ? '00:00.00' :
       `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}.${String(Math.floor((s%1)*100)).padStart(2,'0')}`;
 
-    function openFolderPicker() {
+    async function openFolderPicker() {
+      try {
+        const capPlugin = window.Capacitor?.Plugins?.FolderPicker;
+        if (capPlugin && typeof capPlugin.pickFolder === 'function') {
+          showToast('调用原生插件目录选择器...');
+          await capPlugin.pickFolder();
+          return;
+        }
+      } catch (e) {
+        const msg = String(e?.message || e || '').toLowerCase();
+        if (msg.includes('cancel')) return;
+      }
       if (window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function') {
-        showToast('调用原生目录选择器...');
+        showToast('调用原生桥目录选择器...');
         window.AndroidBridge.pickFolder();
       } else {
         showToast('未检测到原生桥，已改用网页选文件夹');
@@ -1001,3 +1012,16 @@
       else if (code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (code === 'ArrowLeft') prevSentence();
       else if (code === 'ArrowRight') nextSentence();
+    });
+
+    loadSavedPlaylists().then(() => {
+      syncTrackModeUI();
+      syncMergeAndVadUI();
+      refreshListSelect();
+      renderList();
+      drawWave();
+      updateMediaSession();
+    });
+  </script>
+</body>
+</html>
